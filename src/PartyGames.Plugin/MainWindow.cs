@@ -197,7 +197,7 @@ public sealed class MainWindow : Window
         Theme.Section("连接");
 
         ImGui.SetNextItemWidth(360);
-        Ui.InputText("服务器", ref serverUrl, 200);
+        Ui.InputTextWithHint("服务器", "请填写服务器地址", ref serverUrl, 200);
 
         ImGui.SetNextItemWidth(360);
         Ui.InputText("昵称", ref displayName, 24);

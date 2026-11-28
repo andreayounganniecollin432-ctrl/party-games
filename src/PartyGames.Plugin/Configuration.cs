@@ -30,7 +30,7 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>背景压暗程度 0-100</summary>
     public int BackgroundDim { get; set; } = 60;
 
-    public string ServerUrl { get; set; } = "ws://111.230.152.180:5180/ws";
+    public string ServerUrl { get; set; } = string.Empty;
 
     public string DisplayName { get; set; } = string.Empty;
 
