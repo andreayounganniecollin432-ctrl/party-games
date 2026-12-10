@@ -16,6 +16,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commandManager;
     private readonly IClientState clientState;
+    private readonly IObjectTable objectTable;
 
     private readonly Configuration config;
     private readonly WindowSystem windowSystem = new("NameplateSync");
@@ -39,6 +40,7 @@ public sealed class Plugin : IDalamudPlugin
         this.pluginInterface = pluginInterface;
         this.commandManager = commandManager;
         this.clientState = clientState;
+        this.objectTable = objectTable;
 
         config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
 
@@ -50,7 +52,7 @@ public sealed class Plugin : IDalamudPlugin
             namePlateGui, objectTable, clientState, gameGui,
             colorHelper, stickerManager, syncClient, config);
 
-        configWindow = new ConfigWindow(this, config, syncClient, stickerManager, clientState);
+        configWindow = new ConfigWindow(this, config, syncClient, stickerManager, objectTable);
         windowSystem.AddWindow(configWindow);
 
         commandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
@@ -63,9 +65,9 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenMainUi += OpenConfigUi;
         clientState.Login += OnLogin;
 
-        if (clientState.IsLoggedIn && clientState.LocalPlayer != null)
+        if (clientState.IsLoggedIn && objectTable.LocalPlayer != null)
         {
-            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(clientState.LocalPlayer);
+            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
         }
 
         syncClient.Start();
@@ -73,9 +75,9 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnLogin()
     {
-        if (clientState.LocalPlayer != null)
+        if (objectTable.LocalPlayer != null)
         {
-            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(clientState.LocalPlayer);
+            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
             _ = syncClient.PublishProfileAsync(config.MyProfile);
         }
     }

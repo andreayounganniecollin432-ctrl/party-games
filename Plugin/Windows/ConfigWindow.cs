@@ -15,7 +15,7 @@ public class ConfigWindow : Window
     private readonly Configuration config;
     private readonly SyncClient syncClient;
     private readonly StickerManager stickerManager;
-    private readonly IClientState clientState;
+    private readonly IObjectTable objectTable;
 
     private string customPngPath = string.Empty;
     private string importMessage = string.Empty;
@@ -25,14 +25,14 @@ public class ConfigWindow : Window
         Configuration config,
         SyncClient syncClient,
         StickerManager stickerManager,
-        IClientState clientState)
+        IObjectTable objectTable)
         : base("NameplateSync - 玩家 ID 个性化与贴纸同步###NameplateSyncConfig")
     {
         this.plugin = plugin;
         this.config = config;
         this.syncClient = syncClient;
         this.stickerManager = stickerManager;
-        this.clientState = clientState;
+        this.objectTable = objectTable;
 
         SizeConstraints = new WindowSizeConstraints
         {
@@ -82,25 +82,25 @@ public class ConfigWindow : Window
                 p.UseGradient = useGrad;
             }
 
-            var startCol = ColorHelper.HexToVector4(p.StartColorHex);
+            var startCol = ColorHelper.HexToVector3(p.StartColorHex);
             if (ImGui.ColorEdit3(p.UseGradient ? "渐变起始色" : "名字颜色", ref startCol))
             {
-                p.StartColorHex = ColorHelper.Vector4ToHex(startCol);
+                p.StartColorHex = ColorHelper.Vector3ToHex(startCol);
             }
 
             if (p.UseGradient)
             {
-                var endCol = ColorHelper.HexToVector4(p.EndColorHex);
+                var endCol = ColorHelper.HexToVector3(p.EndColorHex);
                 if (ImGui.ColorEdit3("渐变结束色", ref endCol))
                 {
-                    p.EndColorHex = ColorHelper.Vector4ToHex(endCol);
+                    p.EndColorHex = ColorHelper.Vector3ToHex(endCol);
                 }
             }
 
-            var glowCol = ColorHelper.HexToVector4(p.GlowColorHex);
+            var glowCol = ColorHelper.HexToVector3(p.GlowColorHex);
             if (ImGui.ColorEdit3("描边/发光颜色", ref glowCol))
             {
-                p.GlowColorHex = ColorHelper.Vector4ToHex(glowCol);
+                p.GlowColorHex = ColorHelper.Vector3ToHex(glowCol);
             }
         }
 
@@ -231,9 +231,9 @@ public class ConfigWindow : Window
 
     private void SaveAndSync()
     {
-        if (clientState.LocalPlayer != null)
+        if (objectTable.LocalPlayer != null)
         {
-            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(clientState.LocalPlayer);
+            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
         }
         plugin.SaveConfig();
         _ = syncClient.PublishProfileAsync(config.MyProfile);

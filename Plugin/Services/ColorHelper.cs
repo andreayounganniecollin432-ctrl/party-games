@@ -20,7 +20,7 @@ public class ColorHelper
         foreach (var row in sheet)
         {
             // UIColor.Dark / Light 存储格式为 RRGGBBAA (大端或 RGBA)
-            var rgba = row.UIForeground;
+            var rgba = row.Dark;
             if (rgba == 0) continue;
 
             byte r = (byte)((rgba >> 24) & 0xFF);
@@ -41,6 +41,17 @@ public class ColorHelper
             return new Vector4(r / 255f, g / 255f, b / 255f, alpha);
         }
         return new Vector4(1f, 1f, 1f, alpha);
+    }
+
+    public static Vector3 HexToVector3(string hex)
+    {
+        var v4 = HexToVector4(hex);
+        return new Vector3(v4.X, v4.Y, v4.Z);
+    }
+
+    public static string Vector3ToHex(Vector3 color)
+    {
+        return Vector4ToHex(new Vector4(color.X, color.Y, color.Z, 1f));
     }
 
     public static string Vector4ToHex(Vector4 color)

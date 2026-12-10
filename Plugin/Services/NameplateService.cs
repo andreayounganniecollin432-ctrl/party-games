@@ -52,7 +52,7 @@ public class NameplateService : IDisposable
     {
         var key = GetPlayerKey(pc);
 
-        if (clientState.LocalPlayer != null && pc.EntityId == clientState.LocalPlayer.EntityId)
+        if (objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId)
         {
             return config.MyProfile.Enabled ? config.MyProfile : null;
         }
