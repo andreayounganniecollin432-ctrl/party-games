@@ -100,7 +100,8 @@ public class NameplateService : IDisposable
         if (!clientState.IsLoggedIn)
             return;
 
-        var drawList = ImGui.GetBackgroundDrawList();
+        var vp = ImGui.GetMainViewport();
+        var drawList = ImGui.GetBackgroundDrawList(vp);
 
         foreach (var obj in objectTable)
         {
@@ -115,8 +116,8 @@ public class NameplateService : IDisposable
             if (tex == null)
                 continue;
 
-            // 角色头顶世界坐标（约身高 + 0.35m，配合 OffsetY 微调对齐名牌）
-            var headWorldPos = pc.Position + new Vector3(0f, 2.05f, 0f);
+            // 角色头顶世界坐标（配合 OffsetY 微调对齐名牌）
+            var headWorldPos = pc.Position + new Vector3(0f, 1.95f, 0f);
             if (!gameGui.WorldToScreen(headWorldPos, out var screenPos))
                 continue;
 
@@ -124,20 +125,21 @@ public class NameplateService : IDisposable
                 ? pc.Name.TextValue
                 : profile.CustomName;
 
-            // 估算名牌半宽，让贴纸自然贴在 ID 左右两侧
+            // 估算名牌半宽，让贴纸自然贴在 ID 左右两侧（加上主视口偏移 vp.Pos）
             float approxHalfWidth = Math.Max(36f, displayName.Length * 7.5f);
             float size = Math.Clamp(profile.StickerSize, 12f, 64f);
-            float cy = screenPos.Y + profile.StickerOffsetY;
+            float cx = vp.Pos.X + screenPos.X;
+            float cy = vp.Pos.Y + screenPos.Y + profile.StickerOffsetY;
 
             if (profile.StickerPos is StickerPosition.Left or StickerPosition.Both)
             {
-                var min = new Vector2(screenPos.X - approxHalfWidth - size - profile.StickerOffsetX, cy - size * 0.5f);
+                var min = new Vector2(cx - approxHalfWidth - size - profile.StickerOffsetX, cy - size * 0.5f);
                 drawList.AddImage(tex.Handle, min, min + new Vector2(size, size));
             }
 
             if (profile.StickerPos is StickerPosition.Right or StickerPosition.Both)
             {
-                var min = new Vector2(screenPos.X + approxHalfWidth + profile.StickerOffsetX, cy - size * 0.5f);
+                var min = new Vector2(cx + approxHalfWidth + profile.StickerOffsetX, cy - size * 0.5f);
                 drawList.AddImage(tex.Handle, min, min + new Vector2(size, size));
             }
         }
