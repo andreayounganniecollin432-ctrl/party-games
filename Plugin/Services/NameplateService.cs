@@ -88,7 +88,9 @@ public class NameplateService : IDisposable
                 profile.UseGradient,
                 profile.StartColorHex,
                 profile.EndColorHex,
-                profile.GlowColorHex);
+                profile.GlowColorHex,
+                profile.FlowMode,
+                profile.FlowSpeed);
         }
     }
 

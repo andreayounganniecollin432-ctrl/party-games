@@ -82,6 +82,57 @@ public class ConfigWindow : Window
                 p.UseGradient = useGrad;
             }
 
+            int flowMode = p.FlowMode;
+            string[] flowLabels = ["静态（无流光）", "双色往返流光", "炫彩彩虹流光"];
+            if (ImGui.Combo("流光特效", ref flowMode, flowLabels, flowLabels.Length))
+            {
+                p.FlowMode = flowMode;
+            }
+
+            if (p.FlowMode > 0)
+            {
+                var speed = p.FlowSpeed;
+                if (ImGui.SliderFloat("流光速度", ref speed, 0.2f, 3.0f, "%.1fx"))
+                    p.FlowSpeed = speed;
+            }
+
+            ImGui.TextUnformatted("一键配色预设:");
+            if (ImGui.Button("炫彩彩虹"))
+            {
+                p.UseGradient = true; p.FlowMode = 2; p.FlowSpeed = 1.2f;
+                p.StartColorHex = "#FF6B9D"; p.EndColorHex = "#6BCBFF"; p.GlowColorHex = "#2A1538";
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("樱花粉蓝"))
+            {
+                p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.0f;
+                p.StartColorHex = "#FF9EBB"; p.EndColorHex = "#9ED8FF"; p.GlowColorHex = "#3A1C2E";
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("鎏金星光"))
+            {
+                p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.1f;
+                p.StartColorHex = "#FFF1A8"; p.EndColorHex = "#FF9D3B"; p.GlowColorHex = "#4A2600";
+            }
+
+            if (ImGui.Button("幻紫极光"))
+            {
+                p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.0f;
+                p.StartColorHex = "#D48CFF"; p.EndColorHex = "#5CE1E6"; p.GlowColorHex = "#231242";
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("冰晶薄荷"))
+            {
+                p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 0.9f;
+                p.StartColorHex = "#A8F9FF"; p.EndColorHex = "#7BFFB2"; p.GlowColorHex = "#0D3B3E";
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("炽焰绯红"))
+            {
+                p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.3f;
+                p.StartColorHex = "#FF4D6D"; p.EndColorHex = "#FFB703"; p.GlowColorHex = "#4A0A14";
+            }
+
             var startCol = ColorHelper.HexToVector3(p.StartColorHex);
             if (ImGui.ColorEdit3(p.UseGradient ? "渐变起始色" : "名字颜色", ref startCol))
             {

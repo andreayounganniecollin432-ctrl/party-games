@@ -80,10 +80,35 @@ public class ColorHelper
         return bestId;
     }
 
+    private static Vector3 HsvToRgb(float h, float s, float v)
+    {
+        h = ((h % 1f) + 1f) % 1f;
+        float c = v * s;
+        float x = c * (1f - MathF.Abs((h * 6f) % 2f - 1f));
+        float m = v - c;
+        Vector3 rgb = (h * 6f) switch
+        {
+            < 1f => new Vector3(c, x, 0),
+            < 2f => new Vector3(x, c, 0),
+            < 3f => new Vector3(0, c, x),
+            < 4f => new Vector3(0, x, c),
+            < 5f => new Vector3(x, 0, c),
+            _ => new Vector3(c, 0, x),
+        };
+        return rgb + new Vector3(m, m, m);
+    }
+
     /// <summary>
-    /// 构造带纯色或逐字渐变色 + 描边色的 SeString
+    /// 构造带纯色、渐变色或炫彩流光 + 描边色的 SeString
     /// </summary>
-    public SeString BuildStyledName(string text, bool useGradient, string startHex, string endHex, string glowHex)
+    public SeString BuildStyledName(
+        string text,
+        bool useGradient,
+        string startHex,
+        string endHex,
+        string glowHex,
+        int flowMode = 0,
+        float flowSpeed = 1.0f)
     {
         var builder = new SeStringBuilder();
         if (string.IsNullOrEmpty(text))
@@ -99,7 +124,36 @@ public class ColorHelper
 
         builder.AddUiGlow(glowId);
 
-        if (!useGradient || text.Length <= 1)
+        float timePhase = (float)((Environment.TickCount64 / 1000.0) * Math.Clamp(flowSpeed, 0.1f, 5.0f));
+
+        if (flowMode == 2)
+        {
+            // 炫彩彩虹流光（HSV 全色谱流动）
+            for (int i = 0; i < text.Length; i++)
+            {
+                float hue = (i / (float)Math.Max(6, text.Length) - timePhase * 0.35f);
+                var rgb = HsvToRgb(hue, 0.78f, 1.0f);
+                var colorId = FindNearestUiColorId(rgb);
+                builder.AddUiForeground(colorId);
+                builder.AddText(text[i].ToString());
+                builder.AddUiForegroundOff();
+            }
+        }
+        else if (flowMode == 1)
+        {
+            // 双色往返流光
+            for (int i = 0; i < text.Length; i++)
+            {
+                float pos = (i / (float)Math.Max(4, text.Length)) - timePhase * 0.5f;
+                float t = 0.5f + 0.5f * MathF.Sin(pos * MathF.PI * 2f);
+                var lerpRgb = Vector3.Lerp(startRgb, endRgb, t);
+                var colorId = FindNearestUiColorId(lerpRgb);
+                builder.AddUiForeground(colorId);
+                builder.AddText(text[i].ToString());
+                builder.AddUiForegroundOff();
+            }
+        }
+        else if (!useGradient || text.Length <= 1)
         {
             var colorId = FindNearestUiColorId(startRgb);
             builder.AddUiForeground(colorId);

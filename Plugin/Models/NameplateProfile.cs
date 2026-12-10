@@ -33,6 +33,16 @@ public class NameplateProfile
     public bool UseGradient { get; set; } = true;
 
     /// <summary>
+    /// 流光模式：0=静态，1=双色往返流光，2=炫彩彩虹流光
+    /// </summary>
+    public int FlowMode { get; set; } = 0;
+
+    /// <summary>
+    /// 流光滚动速度
+    /// </summary>
+    public float FlowSpeed { get; set; } = 1.0f;
+
+    /// <summary>
     /// 起始颜色 / 纯色 (Hex, 如 #FF9EBB)
     /// </summary>
     public string StartColorHex { get; set; } = "#FF9EBB";
