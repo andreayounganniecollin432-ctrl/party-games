@@ -21,19 +21,29 @@ jobs:
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            9.0.x
-            10.0.x
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud Libraries
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://goatcorp.github.io/dalamud-distrib/latest.zip" -OutFile "dalamud.zip"
+          Expand-Archive -Path "dalamud.zip" -DestinationPath "dalamud-libs" -Force
 
       - name: Build Plugin
-        run: dotnet build Plugin/NameplateSync.csproj -c Release
+        shell: pwsh
+        run: |
+          $libPath = ((Resolve-Path "dalamud-libs").Path.TrimEnd('\', '/') + '/')
+          dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="$libPath"
 
       - name: Package NameplateSync.zip
         shell: pwsh
         run: |
-          $out = "Plugin/bin/Release/NameplateSync"
-          if (-not (Test-Path $out)) { $out = "Plugin/bin/Release" }
-          Compress-Archive -Path "$out/*" -DestinationPath "NameplateSync.zip" -Force
+          $builtZip = "Plugin/bin/Release/NameplateSync/latest.zip"
+          if (Test-Path $builtZip) {
+            Copy-Item $builtZip "NameplateSync.zip" -Force
+          } else {
+            Compress-Archive -Path "Plugin/bin/Release/*" -DestinationPath "NameplateSync.zip" -Force
+          }
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
