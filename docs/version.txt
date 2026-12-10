@@ -1,0 +1,5 @@
+NameplateSync 1.0.1.0
+manifest: pluginmaster.json
+package:  NameplateSync.zip
+built:    2026-12-11T01:20+08:00
+note:     这个文件只为触发 GitHub Pages 部署并作为部署新鲜度探针，插件不使用它。
