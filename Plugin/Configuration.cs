@@ -8,21 +8,24 @@ namespace NameplateSync;
 public class Configuration : IPluginConfiguration
 {
     /// <summary>
-    /// 默认同步服务器。走国内服务器：workers.dev 在无代理的国内网络下不可达，
-    /// 尝试过 Cloudflare Workers（见 server-worker/），但普通玩家连不上，已回滚。
-    /// </summary>
-    public const string DefaultServerUrl = "ws://111.230.152.180:5088/ws";
-
-    /// <summary>
-    /// 1.0.2.0 误设为默认的那个 Cloudflare Workers 地址。
-    /// 升级到 1.0.2.1 时会把「正好等于它」的配置迁回 <see cref="DefaultServerUrl"/>。
+    /// Cloudflare Workers 同步服务器（WSS，自带 TLS）。
+    /// 前提：*.workers.dev 需要代理才能从国内访问，未开代理的玩家连不上。
     /// </summary>
     public const string WorkersServerUrl = "wss://nameplatesync.sepia-storm.workers.dev/ws";
 
-    public int Version { get; set; } = 3;
+    /// <summary>
+    /// 1.0.0.x ~ 1.0.2.1 期间的国内服务器地址（明文 ws://）。
+    /// 1.0.2.2 起统一迁到 Workers。
+    /// </summary>
+    public const string LegacyServerUrl = "ws://111.230.152.180:5088/ws";
+
+    /// <summary>当前默认：Workers。</summary>
+    public const string DefaultServerUrl = WorkersServerUrl;
+
+    public int Version { get; set; } = 4;
 
     /// <summary>
-    /// 同步服务器 WebSocket 地址（例如 wss://your-domain.com/ws）
+    /// 同步服务器 WebSocket 地址
     /// </summary>
     public string ServerUrl { get; set; } = DefaultServerUrl;
 
@@ -48,20 +51,19 @@ public class Configuration : IPluginConfiguration
     {
         var changed = false;
 
-        // v3：1.0.2.0 把默认值改成了 Cloudflare Workers。
-        // workers.dev 在国内无代理网络下解析不了，普通玩家连不上，
-        // 所以把「正好是这个地址」的配置迁回国内服务器。
-        // 只迁一次：之后再手动改成别的地址不会被覆盖。
-        if (Version < 3 &&
-            string.Equals(ServerUrl, WorkersServerUrl, StringComparison.OrdinalIgnoreCase))
+        // v4：回到 Cloudflare Workers。
+        // 1.0.2.1 短暂把默认值回滚成国内明文地址，这里把「正好是那个地址」的配置迁回 Workers。
+        // 只迁一次：之后玩家手动改成别的地址不会被覆盖。
+        if (Version < 4 &&
+            string.Equals(ServerUrl, LegacyServerUrl, StringComparison.OrdinalIgnoreCase))
         {
-            ServerUrl = DefaultServerUrl;
+            ServerUrl = WorkersServerUrl;
             changed = true;
         }
 
-        if (Version < 3)
+        if (Version < 4)
         {
-            Version = 3;
+            Version = 4;
             changed = true;
         }
 
