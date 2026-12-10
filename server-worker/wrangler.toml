@@ -1,0 +1,16 @@
+name = "nameplatesync"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# 插件的连接都进这一个 Durable Object（单实例 = 能做广播）
+[[durable_objects.bindings]]
+name = "SYNC_ROOM"
+class_name = "SyncRoom"
+
+# SQLite 后端的 DO 在免费计划可用；KV 后端的需要付费。
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SyncRoom"]
+
+[observability]
+enabled = true

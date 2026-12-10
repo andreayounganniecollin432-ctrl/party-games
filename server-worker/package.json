@@ -1,0 +1,10 @@
+{
+  "name": "nameplatesync-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/protocol.test.mjs",
+    "dev": "npx wrangler@latest dev",
+    "deploy": "npx wrangler@latest deploy"
+  }
+}
