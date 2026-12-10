@@ -129,7 +129,11 @@ jobs:
             Write-Host "docs already up to date, nothing to commit"
           }
 
+      # 插件分发实际走 GitHub Pages（pluginmaster 的 DownloadLink 指向 github.io），
+      # 这个 release 只是给人手动下载用的附件；tag nameplatesync-latest 已存在时
+      # action 更新 asset 会失败，不该因此让整个发版标红。
       - name: Publish Release
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: nameplatesync-latest
