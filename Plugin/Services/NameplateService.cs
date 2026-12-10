@@ -5,6 +5,7 @@ using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.Gui.NamePlate;
 using Dalamud.Plugin.Services;
 using Dalamud.Bindings.ImGui;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using NameplateSync.Models;
 
 namespace NameplateSync.Services;
@@ -118,20 +119,19 @@ public class NameplateService : IDisposable
                 ? stickerManager.GetStickerTexture(profile.StickerId, profile.CustomStickerBase64)
                 : null;
 
-            // 角色头顶世界坐标（配合 OffsetY 微调对齐名牌）
-            var headWorldPos = pc.Position + new Vector3(0f, 1.55f, 0f);
-            if (!gameGui.WorldToScreen(headWorldPos, out var screenPos))
-                continue;
+            // 优先直接读取游戏原生 AddonNamePlate 的真实屏幕坐标与宽度（转动视角零偏移）
+            if (!TryGetNamePlateScreenCenter(pc.EntityId, out var npCenter, out var realHalfW))
+            {
+                var headWorldPos = pc.Position + new Vector3(0f, 1.55f, 0f);
+                if (!gameGui.WorldToScreen(headWorldPos, out npCenter))
+                    continue;
+                realHalfW = Math.Clamp(profile.OverlayHalfWidth, 16f, 200f);
+            }
 
-            var displayName = string.IsNullOrWhiteSpace(profile.CustomName)
-                ? pc.Name.TextValue
-                : profile.CustomName;
-
-            // 使用用户可调的半宽与左右/上下偏移，精准适配不同长度的 ID
-            float halfWidth = Math.Clamp(profile.OverlayHalfWidth, 16f, 200f);
+            float halfWidth = realHalfW;
             float size = Math.Clamp(profile.StickerSize, 12f, 64f);
-            float cx = vp.Pos.X + screenPos.X + profile.OverlayOffsetX;
-            float cy = vp.Pos.Y + screenPos.Y + profile.StickerOffsetY;
+            float cx = vp.Pos.X + npCenter.X + profile.OverlayOffsetX;
+            float cy = vp.Pos.Y + npCenter.Y + profile.StickerOffsetY;
 
             // 仅保留星光粒子特效（去除中间长方块底纹）
             if (profile.EnableFancyFx && profile.FlowMode > 0)
@@ -154,6 +154,57 @@ public class NameplateService : IDisposable
                 }
             }
         }
+    }
+
+    private unsafe bool TryGetNamePlateScreenCenter(uint entityId, out Vector2 center, out float halfWidth)
+    {
+        center = Vector2.Zero;
+        halfWidth = 48f;
+
+        var addonPtr = gameGui.GetAddonByName("NamePlate", 1);
+        if (addonPtr.IsNull) return false;
+
+        var addon = (AddonNamePlate*)addonPtr.Address;
+        var rapture = RaptureAtkModule.Instance();
+        if (addon == null || rapture == null) return false;
+
+        float scale = addon->Scale;
+        var infoSpan = rapture->NamePlateInfoEntries;
+        var npSpan = addon->NamePlateObjectArray;
+        int count = Math.Min(infoSpan.Length, npSpan.Length);
+
+        for (int i = 0; i < count; i++)
+        {
+            if (infoSpan[i].ObjectId.ObjectId != entityId)
+                continue;
+
+            var npObj = npSpan[i];
+            var root = npObj.RootComponentNode;
+            if (root == null || !root->AtkResNode.IsVisible())
+                return false;
+
+            var nameText = npObj.NameText;
+            if (nameText != null && nameText->AtkResNode.IsVisible())
+            {
+                float nx = (root->AtkResNode.X + nameText->AtkResNode.X) * scale;
+                float ny = (root->AtkResNode.Y + nameText->AtkResNode.Y) * scale;
+                float nw = nameText->AtkResNode.Width * scale;
+                float nh = nameText->AtkResNode.Height * scale;
+                center = new Vector2(nx + nw * 0.5f, ny + nh * 0.5f);
+                halfWidth = Math.Max(16f, nw * 0.5f);
+                return true;
+            }
+
+            float rx = root->AtkResNode.X * scale;
+            float ry = root->AtkResNode.Y * scale;
+            float rw = root->AtkResNode.Width * scale;
+            float rh = root->AtkResNode.Height * scale;
+            center = new Vector2(rx + rw * 0.5f, ry + rh * 0.5f);
+            halfWidth = Math.Max(16f, rw * 0.5f);
+            return true;
+        }
+
+        return false;
     }
 
     private static uint ToImColor(Vector3 rgb, float alpha)
