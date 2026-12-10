@@ -4,6 +4,8 @@ using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using NameplateSync.Effects;
+using NameplateSync.Models;
 using NameplateSync.Services;
 using NameplateSync.Windows;
 
@@ -15,16 +17,18 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commandManager;
+    private readonly INamePlateGui namePlateGui;
     private readonly IClientState clientState;
     private readonly IObjectTable objectTable;
 
     private readonly Configuration config;
     private readonly WindowSystem windowSystem = new("NameplateSync");
-    private readonly ColorHelper colorHelper;
     private readonly StickerManager stickerManager;
     private readonly SyncClient syncClient;
     private readonly NameplateService nameplateService;
     private readonly ConfigWindow configWindow;
+
+    private long lastRedrawMs = -16;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -39,18 +43,19 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.pluginInterface = pluginInterface;
         this.commandManager = commandManager;
+        this.namePlateGui = namePlateGui;
         this.clientState = clientState;
         this.objectTable = objectTable;
 
         config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        (config.MyProfile ??= new NameplateProfile()).Migrate();
 
         var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
-        colorHelper = new ColorHelper(dataManager);
         stickerManager = new StickerManager(textureProvider, log, assemblyDir);
         syncClient = new SyncClient(config, log);
         nameplateService = new NameplateService(
             namePlateGui, objectTable, clientState, gameGui,
-            colorHelper, stickerManager, syncClient, config);
+            stickerManager, syncClient, config);
 
         configWindow = new ConfigWindow(this, config, syncClient, stickerManager, objectTable);
         windowSystem.AddWindow(configWindow);
@@ -94,8 +99,20 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw()
     {
+        EffectClock.Sample();
         windowSystem.Draw();
         nameplateService.DrawStickersOverlay();
+        PumpRedraws();
+    }
+
+    private void PumpRedraws()
+    {
+        if (EffectClock.ElapsedMs - lastRedrawMs < 16)
+            return;
+        lastRedrawMs = EffectClock.ElapsedMs;
+
+        if (nameplateService.HasAnimatedProfile)
+            namePlateGui.RequestRedraw();
     }
 
     public void SaveConfig()

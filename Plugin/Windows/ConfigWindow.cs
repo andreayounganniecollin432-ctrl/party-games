@@ -84,6 +84,7 @@ public class ConfigWindow : Window
             if (ImGui.Checkbox("启用渐变色", ref useGrad))
             {
                 p.UseGradient = useGrad;
+                p.SyncFromLegacy();
             }
 
             int flowMode = p.FlowMode;
@@ -91,6 +92,7 @@ public class ConfigWindow : Window
             if (ImGui.Combo("流光特效", ref flowMode, flowLabels, flowLabels.Length))
             {
                 p.FlowMode = flowMode;
+                p.SyncFromLegacy();
             }
 
             if (p.FlowMode > 0)
@@ -103,7 +105,10 @@ public class ConfigWindow : Window
             // 粒子独立于流光模式：选了「静态」配色也能有星光粒子
             var fancyFx = p.EnableFancyFx;
             if (ImGui.Checkbox("开启星光粒子特效", ref fancyFx))
+            {
                 p.EnableFancyFx = fancyFx;
+                p.SyncFromLegacy();
+            }
 
             if (p.EnableFancyFx)
             {
@@ -117,36 +122,42 @@ public class ConfigWindow : Window
             {
                 p.UseGradient = true; p.FlowMode = 2; p.FlowSpeed = 1.2f;
                 p.StartColorHex = "#FF6B9D"; p.EndColorHex = "#6BCBFF"; p.GlowColorHex = "#2A1538";
+                p.SyncFromLegacy();
             }
             ImGui.SameLine();
             if (ImGui.Button("樱花粉蓝"))
             {
                 p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.0f;
                 p.StartColorHex = "#FF9EBB"; p.EndColorHex = "#9ED8FF"; p.GlowColorHex = "#3A1C2E";
+                p.SyncFromLegacy();
             }
             ImGui.SameLine();
             if (ImGui.Button("鎏金星光"))
             {
                 p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.1f;
                 p.StartColorHex = "#FFF1A8"; p.EndColorHex = "#FF9D3B"; p.GlowColorHex = "#4A2600";
+                p.SyncFromLegacy();
             }
 
             if (ImGui.Button("幻紫极光"))
             {
                 p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.0f;
                 p.StartColorHex = "#D48CFF"; p.EndColorHex = "#5CE1E6"; p.GlowColorHex = "#231242";
+                p.SyncFromLegacy();
             }
             ImGui.SameLine();
             if (ImGui.Button("冰晶薄荷"))
             {
                 p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 0.9f;
                 p.StartColorHex = "#A8F9FF"; p.EndColorHex = "#7BFFB2"; p.GlowColorHex = "#0D3B3E";
+                p.SyncFromLegacy();
             }
             ImGui.SameLine();
             if (ImGui.Button("炽焰绯红"))
             {
                 p.UseGradient = true; p.FlowMode = 1; p.FlowSpeed = 1.3f;
                 p.StartColorHex = "#FF4D6D"; p.EndColorHex = "#FFB703"; p.GlowColorHex = "#4A0A14";
+                p.SyncFromLegacy();
             }
 
             var startCol = ColorHelper.HexToVector3(p.StartColorHex);
@@ -290,6 +301,8 @@ public class ConfigWindow : Window
         var p = config.MyProfile;
         var fp = string.Join('|',
             p.Enabled, p.CustomName, p.UseGradient, p.FlowMode, p.FlowSpeed,
+            p.EffectId, p.PaletteId ?? string.Empty, p.ParticleKindId,
+            p.ParticleScale, p.ParticleFollowPalette, p.EdgeStrength,
             p.EnableFancyFx, p.SparkleCount,
             p.StartColorHex, p.EndColorHex, p.GlowColorHex,
             p.EnableSticker, p.StickerId, p.StickerPos, p.StickerSize,

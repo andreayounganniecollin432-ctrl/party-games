@@ -6,6 +6,7 @@ using Dalamud.Game.Gui.NamePlate;
 using Dalamud.Plugin.Services;
 using Dalamud.Bindings.ImGui;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using NameplateSync.Effects;
 using NameplateSync.Models;
 
 namespace NameplateSync.Services;
@@ -19,17 +20,18 @@ public class NameplateService : IDisposable
     private readonly IObjectTable objectTable;
     private readonly IClientState clientState;
     private readonly IGameGui gameGui;
-    private readonly ColorHelper colorHelper;
     private readonly StickerManager stickerManager;
     private readonly SyncClient syncClient;
     private readonly Configuration config;
+
+    /// <summary>当前视野内是否存在使用动画特效的玩家名牌。</summary>
+    public bool HasAnimatedProfile { get; private set; }
 
     public NameplateService(
         INamePlateGui namePlateGui,
         IObjectTable objectTable,
         IClientState clientState,
         IGameGui gameGui,
-        ColorHelper colorHelper,
         StickerManager stickerManager,
         SyncClient syncClient,
         Configuration config)
@@ -38,7 +40,6 @@ public class NameplateService : IDisposable
         this.objectTable = objectTable;
         this.clientState = clientState;
         this.gameGui = gameGui;
-        this.colorHelper = colorHelper;
         this.stickerManager = stickerManager;
         this.syncClient = syncClient;
         this.config = config;
@@ -83,18 +84,18 @@ public class NameplateService : IDisposable
             if (profile == null)
                 continue;
 
+            if (profile.EffectId < 0)
+                profile.Migrate();
+
+            if (EffectRenderer.IsAnimated(profile))
+                HasAnimatedProfile = true;
+
             var displayName = string.IsNullOrWhiteSpace(profile.CustomName)
                 ? pc.Name.TextValue
                 : profile.CustomName;
 
-            handler.Name = colorHelper.BuildStyledName(
-                displayName,
-                profile.UseGradient,
-                profile.StartColorHex,
-                profile.EndColorHex,
-                profile.GlowColorHex,
-                profile.FlowMode,
-                profile.FlowSpeed);
+            var palette = PalettePresets.Resolve(profile);
+            handler.Name = EffectRenderer.Build(displayName, profile, palette);
         }
     }
 
@@ -104,10 +105,14 @@ public class NameplateService : IDisposable
     public void DrawStickersOverlay()
     {
         if (!clientState.IsLoggedIn)
+        {
+            HasAnimatedProfile = false;
             return;
+        }
 
         var vp = ImGui.GetMainViewport();
         var drawList = ImGui.GetBackgroundDrawList(vp);
+        bool hasAnimated = false;
 
         foreach (var obj in objectTable)
         {
@@ -115,17 +120,30 @@ public class NameplateService : IDisposable
                 continue;
 
             var profile = ResolveProfile(pc);
-            // 贴纸和粒子各自独立开关，不再要求 FlowMode > 0
-            if (profile == null || (!profile.EnableSticker && !profile.EnableFancyFx))
+            if (profile == null)
+                continue;
+
+            if (profile.EffectId < 0)
+                profile.Migrate();
+
+            if (EffectRenderer.IsAnimated(profile))
+                hasAnimated = true;
+
+            bool showParticles = profile.ParticleKindId > 0;
+            if (!profile.EnableSticker && !showParticles)
                 continue;
 
             var tex = profile.EnableSticker
                 ? stickerManager.GetStickerTexture(profile.StickerId, profile.CustomStickerBase64)
                 : null;
 
-            // 优先直接读取游戏原生 AddonNamePlate 的真实屏幕坐标与宽度（转动视角零偏移）
-            if (!TryGetNamePlateScreenCenter(pc.EntityId, out var npCenter, out var realHalfW))
+            // 优先直接读取游戏原生 AddonNamePlate 的真实屏幕坐标与宽度（转动视角零偏移）；
+            // 仅当节点刚创建且尚未初始化位置（ScreenX==0 && ScreenY==0）时允许短时 WorldToScreen 兜底。
+            if (!TryGetNamePlateScreenCenter(pc.EntityId, vp, out var npCenter, out var realHalfW, out var allowFallback))
             {
+                if (!allowFallback)
+                    continue;
+
                 var headWorldPos = pc.Position + new Vector3(0f, 1.55f, 0f);
                 if (!gameGui.WorldToScreen(headWorldPos, out npCenter))
                     continue;
@@ -134,11 +152,12 @@ public class NameplateService : IDisposable
 
             float halfWidth = realHalfW;
             float size = Math.Clamp(profile.StickerSize, 12f, 64f);
-            float cx = vp.Pos.X + npCenter.X + profile.OverlayOffsetX;
-            float cy = vp.Pos.Y + npCenter.Y + profile.StickerOffsetY;
+            // npCenter 已是 ImGui 绝对坐标（AtkRes 分支已加 vp.Pos，WorldToScreen 自带 vp.Pos）
+            float cx = npCenter.X + profile.OverlayOffsetX;
+            float cy = npCenter.Y + profile.StickerOffsetY;
 
             // 星光粒子特效：独立于流光模式，纯色名字也能有粒子
-            if (profile.EnableFancyFx)
+            if (showParticles)
             {
                 DrawSparklesFx(drawList, cx, cy, halfWidth, profile);
             }
@@ -158,12 +177,20 @@ public class NameplateService : IDisposable
                 }
             }
         }
+
+        HasAnimatedProfile = hasAnimated;
     }
 
-    private unsafe bool TryGetNamePlateScreenCenter(uint entityId, out Vector2 center, out float halfWidth)
+    private unsafe bool TryGetNamePlateScreenCenter(
+        uint entityId,
+        ImGuiViewportPtr vp,
+        out Vector2 center,
+        out float halfWidth,
+        out bool allowFallback)
     {
         center = Vector2.Zero;
         halfWidth = 48f;
+        allowFallback = false;
 
         var addonPtr = gameGui.GetAddonByName("NamePlate", 1);
         if (addonPtr.IsNull) return false;
@@ -172,7 +199,7 @@ public class NameplateService : IDisposable
         var rapture = RaptureAtkModule.Instance();
         if (addon == null || rapture == null) return false;
 
-        float scale = addon->Scale;
+        float addonScale = addon->Scale;
         var infoSpan = rapture->NamePlateInfoEntries;
         // NamePlateObjectArray 是 NamePlateObject*（固定 100 个槽位），不是 span，
         // 所以这里不能取 .Length；用槽位数上限跟信息条数取小。
@@ -191,23 +218,41 @@ public class NameplateService : IDisposable
                 return false;
 
             var nameText = npObj.NameText;
-            if (nameText != null && nameText->AtkResNode.IsVisible())
+            if (nameText == null || !nameText->AtkResNode.IsVisible())
+                return false;
+
+            float screenX = nameText->AtkResNode.ScreenX;
+            float screenY = nameText->AtkResNode.ScreenY;
+
+            // 节点刚创建时 ScreenX/ScreenY 可能尚未写入，允许短暂兜底 1~2 帧
+            if (screenX == 0f && screenY == 0f)
             {
-                float nx = (root->AtkResNode.X + nameText->AtkResNode.X) * scale;
-                float ny = (root->AtkResNode.Y + nameText->AtkResNode.Y) * scale;
-                float nw = nameText->AtkResNode.Width * scale;
-                float nh = nameText->AtkResNode.Height * scale;
-                center = new Vector2(nx + nw * 0.5f, ny + nh * 0.5f);
-                halfWidth = Math.Max(16f, nw * 0.5f);
-                return true;
+                allowFallback = true;
+                return false;
             }
 
-            float rx = root->AtkResNode.X * scale;
-            float ry = root->AtkResNode.Y * scale;
-            float rw = root->AtkResNode.Width * scale;
-            float rh = root->AtkResNode.Height * scale;
-            center = new Vector2(rx + rw * 0.5f, ry + rh * 0.5f);
-            halfWidth = Math.Max(16f, rw * 0.5f);
+            // 以客户区坐标相对 MainViewport.Size 做单轴越界判断（||），避免多屏 vp.Pos 偏移误杀
+            var size = vp.Size;
+            if (size.X <= 0f || size.Y <= 0f ||
+                float.IsNaN(screenX) || float.IsNaN(screenY) ||
+                screenX < -size.X || screenY < -size.Y ||
+                screenX > size.X * 2f || screenY > size.Y * 2f)
+            {
+                return false;
+            }
+
+            float nx = screenX + vp.Pos.X;
+            float ny = screenY + vp.Pos.Y;
+
+            // 宽度优先采用游戏算好的 npObj.TextW，再乘累计缩放（含 addon->Scale）
+            float textW = npObj.TextW > 0 ? npObj.TextW : nameText->AtkResNode.Width;
+            float scaleX = addonScale * root->AtkResNode.ScaleX * nameText->AtkResNode.ScaleX;
+            float scaleY = addonScale * root->AtkResNode.ScaleY * nameText->AtkResNode.ScaleY;
+            float nw = textW * scaleX;
+            float nh = nameText->AtkResNode.Height * scaleY;
+
+            center = new Vector2(nx + nw * 0.5f, ny + nh * 0.5f);
+            halfWidth = Math.Max(16f, nw * 0.5f);
             return true;
         }
 
@@ -216,29 +261,11 @@ public class NameplateService : IDisposable
 
     private static uint ToImColor(Vector3 rgb, float alpha)
     {
-        byte r = (byte)Math.Clamp((int)(rgb.X * 255f), 0, 255);
-        byte g = (byte)Math.Clamp((int)(rgb.Y * 255f), 0, 255);
-        byte b = (byte)Math.Clamp((int)(rgb.Z * 255f), 0, 255);
-        byte a = (byte)Math.Clamp((int)(alpha * 255f), 0, 255);
+        byte r = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(rgb.X, 0f, 1f) * 255f), 0, 255);
+        byte g = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(rgb.Y, 0f, 1f) * 255f), 0, 255);
+        byte b = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(rgb.Z, 0f, 1f) * 255f), 0, 255);
+        byte a = (byte)Math.Clamp((int)MathF.Round(Math.Clamp(alpha, 0f, 1f) * 255f), 0, 255);
         return (uint)((a << 24) | (b << 16) | (g << 8) | r);
-    }
-
-    private static Vector3 Hsv(float h, float s, float v)
-    {
-        h = ((h % 1f) + 1f) % 1f;
-        float c = v * s;
-        float x = c * (1f - MathF.Abs((h * 6f) % 2f - 1f));
-        float m = v - c;
-        Vector3 rgb = (h * 6f) switch
-        {
-            < 1f => new Vector3(c, x, 0),
-            < 2f => new Vector3(x, c, 0),
-            < 3f => new Vector3(0, c, x),
-            < 4f => new Vector3(0, x, c),
-            < 5f => new Vector3(x, 0, c),
-            _ => new Vector3(c, 0, x),
-        };
-        return rgb + new Vector3(m, m, m);
     }
 
     private static void DrawFourPointStar(ImDrawListPtr dl, Vector2 center, float radius, uint color, float rot)
@@ -261,16 +288,18 @@ public class NameplateService : IDisposable
 
     private static void DrawSparklesFx(ImDrawListPtr dl, float cx, float cy, float halfW, NameplateProfile profile)
     {
-        float t = (float)(Environment.TickCount64 / 1000.0) * Math.Clamp(profile.FlowSpeed, 0.2f, 3.0f);
+        double tSec = EffectClock.Seconds * Math.Clamp(profile.FlowSpeed, 0.2f, 3.0f);
+        float t = (float)tSec;
         var startRgb = ColorHelper.HexToVector3(profile.StartColorHex);
         var endRgb = ColorHelper.HexToVector3(profile.EndColorHex);
+        bool isRainbow = EffectRenderer.NormalizeEffect(profile.EffectId) == TextEffect.Rainbow;
 
         // 均匀分布在 ID 周围的闪烁四角星光粒子 + 微光光尘
         int count = Math.Clamp(profile.SparkleCount, 4, 24);
         for (int i = 0; i < count; i++)
         {
             float seed = i * 1.6180339f;
-            float life = (t * 0.55f + seed) % 1.0f;
+            float life = (float)((tSec * 0.55 + seed) % 1.0);
             float alpha = MathF.Sin(life * MathF.PI);
             if (alpha <= 0.05f) continue;
 
@@ -279,8 +308,8 @@ public class NameplateService : IDisposable
             float px = cx + xNorm * (halfW + 12f) + MathF.Sin(t * 1.5f + seed * 6f) * 3f;
             float py = cy + 8f - life * 24f + MathF.Cos(i * 3.1f) * 5f;
 
-            var starRgb = profile.FlowMode == 2
-                ? Hsv(t * 0.3f + seed * 0.4f, 0.65f, 1f)
+            var starRgb = isRainbow
+                ? PaletteUtil.HsvToRgb((float)(tSec * 0.3 + seed * 0.4), 0.65f, 1f)
                 : Vector3.Lerp(startRgb, endRgb, (seed * 2.3f) % 1.0f);
 
             starRgb = Vector3.Lerp(starRgb, Vector3.One, 0.35f);

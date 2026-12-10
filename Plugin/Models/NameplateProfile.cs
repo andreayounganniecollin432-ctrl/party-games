@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using NameplateSync.Effects;
 
 namespace NameplateSync.Models;
 
@@ -105,7 +106,7 @@ public class NameplateProfile
     /// <summary>
     /// 贴纸垂直偏移（像素，微调对齐名牌高度）
     /// </summary>
-    public float StickerOffsetY { get; set; } = -18f;
+    public float StickerOffsetY { get; set; } = 0f;
 
     /// <summary>
     /// 贴纸水平偏移（像素）
@@ -113,7 +114,78 @@ public class NameplateProfile
     public float StickerOffsetX { get; set; } = 6f;
 
     /// <summary>
+    /// 特效（TextEffect 枚举值）。-1 表示使用旧字段推导。
+    /// </summary>
+    public int EffectId { get; set; } = -1;
+
+    /// <summary>
+    /// 预设色带 id（PalettePresets）。null/空 表示用自定义色带或旧字段。
+    /// </summary>
+    public string? PaletteId { get; set; }
+
+    /// <summary>
+    /// 自定义色节点（最多 8 个），格式 "#RRGGBB@percent"。为空则不用。
+    /// </summary>
+    public string[]? CustomPaletteHexes { get; set; }
+
+    /// <summary>
+    /// 粒子类型（ParticleKind 枚举值）。
+    /// </summary>
+    public int ParticleKindId { get; set; } = 0;
+
+    /// <summary>
+    /// 粒子大小倍率 0.5 ~ 2.0
+    /// </summary>
+    public float ParticleScale { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 粒子颜色是否跟随色带（false = 用 StartColorHex 单色）
+    /// </summary>
+    public bool ParticleFollowPalette { get; set; } = true;
+
+    /// <summary>
+    /// 描边发光强度 0 ~ 1（映射到 SeStringDrawParams.EdgeStrength 只影响预览；实际名牌靠 EdgeColor 亮度实现）
+    /// </summary>
+    public float EdgeStrength { get; set; } = 0.6f;
+
+    /// <summary>
     /// 更新时间戳（UTC 秒）
     /// </summary>
     public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    /// <summary>
+    /// 从 1.0.0.x 旧配置字段迁移到 v2 字段（幂等：EffectId &gt;= 0 时跳过）。
+    /// </summary>
+    public void Migrate()
+    {
+        if (EffectId >= 0) return;
+
+        EffectId = FlowMode switch
+        {
+            2 => (int)TextEffect.Rainbow,
+            1 => (int)TextEffect.GradientWave,
+            _ => UseGradient ? (int)TextEffect.Gradient : (int)TextEffect.Static,
+        };
+
+        if (string.IsNullOrEmpty(PaletteId))
+            PaletteId = FlowMode == 2 ? "pride" : null;
+
+        // 1.0.0.9 (3fb98f2) 已将 EnableFancyFx 与 FlowMode 解耦，迁移时直接按 EnableFancyFx 映射为 Sparkle (1)
+        ParticleKindId = EnableFancyFx ? 1 : 0;
+    }
+
+    /// <summary>
+    /// P1 过渡辅助：旧配置 UI 修改了 FlowMode / UseGradient / EnableFancyFx 时同步刷新 v2 字段。
+    /// </summary>
+    public void SyncFromLegacy()
+    {
+        EffectId = FlowMode switch
+        {
+            2 => (int)TextEffect.Rainbow,
+            1 => (int)TextEffect.GradientWave,
+            _ => UseGradient ? (int)TextEffect.Gradient : (int)TextEffect.Static,
+        };
+        PaletteId = FlowMode == 2 ? "pride" : null;
+        ParticleKindId = EnableFancyFx ? 1 : 0;
+    }
 }

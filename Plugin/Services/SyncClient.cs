@@ -153,6 +153,8 @@ public class SyncClient : IDisposable
                     var profile = item.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                     if (profile != null && !string.IsNullOrWhiteSpace(profile.PlayerKey))
                     {
+                        if (profile.EffectId < 0)
+                            profile.Migrate();
                         cache[profile.PlayerKey] = profile;
                     }
                 }
@@ -162,6 +164,8 @@ public class SyncClient : IDisposable
                 var profile = pElem.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                 if (profile != null && !string.IsNullOrWhiteSpace(profile.PlayerKey))
                 {
+                    if (profile.EffectId < 0)
+                        profile.Migrate();
                     cache[profile.PlayerKey] = profile;
                 }
             }
