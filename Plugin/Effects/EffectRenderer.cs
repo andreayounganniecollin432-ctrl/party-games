@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Dalamud.Game.Text.SeStringHandling;
 using NameplateSync.Models;
@@ -24,13 +25,11 @@ public static class EffectRenderer
         string Text, int EffectId, ulong PaletteHash, int SpeedBucket, int EdgeBucket);
 
     /// <summary>
-    /// 规范化 EffectId 到 P1 支持的 6 种特效。
-    /// 远端若传来 P2+ 枚举值（Neon/Fire/Ice/Fade），在 P1 安全降级为 GradientWave；无效值降级为 Static。
+    /// 规范化 EffectId。P2 起 10 种特效全部实现，只把越界值降级为 Static。
     /// </summary>
     public static TextEffect NormalizeEffect(int effectId) => effectId switch
     {
-        >= (int)TextEffect.Static and <= (int)TextEffect.Aurora => (TextEffect)effectId,
-        >= (int)TextEffect.Neon and <= (int)TextEffect.Fade => TextEffect.GradientWave,
+        >= (int)TextEffect.Static and <= (int)TextEffect.Fade => (TextEffect)effectId,
         _ => TextEffect.Static,
     };
 
@@ -198,6 +197,49 @@ public static class EffectRenderer
                     fg[i] = PaletteUtil.ToRgba(c);
                     edge[i] = PaletteUtil.ToRgba(c * 0.45f);
                 }
+                break;
+            }
+            case TextEffect.Neon:
+            {
+                // 主色拉高对比，描边提亮到接近白 —— 模仿霓虹灯管
+                var baseCol = palette.SampleAt(t, speed, 0, 6f);
+                var neon = Vector3.Clamp(baseCol * 1.25f, Vector3.Zero, Vector3.One);
+                var glow = Vector3.Lerp(neon * 1.35f, Vector3.One, 0.4f);
+                fg.Fill(PaletteUtil.ToRgba(neon));
+                edge.Fill(PaletteUtil.ToRgba(Vector3.Clamp(glow, Vector3.Zero, Vector3.One)));
+                break;
+            }
+            case TextEffect.Fire:
+            {
+                // 负相位 = 反向流动（视觉上向上窜）
+                for (int i = 0; i < n; i++)
+                {
+                    var c = palette.SampleAt(-t, speed, i * 3, 10f);
+                    fg[i] = PaletteUtil.ToRgba(c);
+                    edge[i] = PaletteUtil.ToRgba(c * 0.45f);
+                }
+                break;
+            }
+            case TextEffect.Ice:
+            {
+                // 慢速流动 + 描边亮度低频闪烁（不用 alpha，名牌不支持）
+                for (int i = 0; i < n; i++)
+                {
+                    var c = palette.SampleAt(t, speed * 0.4f, i, 6f);
+                    float flick = 0.85f + 0.15f * MathF.Sin((float)(t * 2.0 + i));
+                    fg[i] = PaletteUtil.ToRgba(c);
+                    edge[i] = PaletteUtil.ToRgba(
+                        Vector3.Clamp(Vector3.Lerp(c, Vector3.One, 0.6f) * flick, Vector3.Zero, Vector3.One));
+                }
+                break;
+            }
+            case TextEffect.Fade:
+            {
+                // 整段明暗呼吸，用颜色亮度而不是 alpha
+                float breath = 0.55f + 0.45f * MathF.Sin((float)(t * 2.0));
+                var c = palette.SampleAt(t, speed, 0, 8f) * breath;
+                fg.Fill(PaletteUtil.ToRgba(c));
+                edge.Fill(PaletteUtil.ToRgba(c * 0.45f));
                 break;
             }
         }

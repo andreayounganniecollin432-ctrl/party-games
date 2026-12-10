@@ -156,10 +156,18 @@ public class NameplateService : IDisposable
             float cx = npCenter.X + profile.OverlayOffsetX;
             float cy = npCenter.Y + profile.StickerOffsetY;
 
-            // 星光粒子特效：独立于流光模式，纯色名字也能有粒子
-            if (showParticles)
+            // 粒子：独立于字体特效，按 ParticleKindId 选样式
+            if (profile.ParticleKindId > 0)
             {
-                DrawSparklesFx(drawList, cx, cy, halfWidth, profile);
+                ParticleSystem.Draw(new ParticleSystem.EmitContext
+                {
+                    DrawList = drawList,
+                    Center = new Vector2(cx, cy),
+                    HalfWidth = halfWidth,
+                    Profile = profile,
+                    Palette = PalettePresets.Resolve(profile),
+                    Time = EffectClock.ElapsedMs / 1000f,
+                }, (ParticleKind)profile.ParticleKindId);
             }
 
             if (profile.EnableSticker && tex != null)
