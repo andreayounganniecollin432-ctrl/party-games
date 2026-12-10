@@ -1,6 +1,8 @@
 // 端到端：连两个 WebSocket，验证 upsert 广播 + query 回包。
 // 需要先跑 wrangler dev。用法：node test/e2e.mjs（默认 127.0.0.1:8788）
 const WS_URL = process.env.WS_URL || 'ws://127.0.0.1:8788/ws';
+// ws:// -> http://, wss:// -> https://，并去掉 /ws 后缀
+const HTTP_BASE = WS_URL.replace(/^ws(s?):\/\//, 'http$1://').replace(/\/ws$/, '');
 
 function open(url) {
   return new Promise((resolve, reject) => {
@@ -44,7 +46,7 @@ console.log('e2e tests against ' + WS_URL);
 let ready = false;
 for (let i = 0; i < 30; i++) {
   try {
-    const r = await fetch(WS_URL.replace('ws://', 'http://').replace('/ws', '/'));
+    const r = await fetch(HTTP_BASE + '/');
     if (r.ok) { ready = true; break; }
   } catch { /* not yet */ }
   await sleep(1000);
@@ -92,7 +94,7 @@ a.close();
 b.close();
 await sleep(200);
 
-const stats = await (await fetch(WS_URL.replace('ws://', 'http://').replace('/ws', '/'))).json();
+const stats = await (await fetch(HTTP_BASE + '/')).json();
 console.log('  stats:', JSON.stringify(stats));
 ok('断线后在线数回落');
 
