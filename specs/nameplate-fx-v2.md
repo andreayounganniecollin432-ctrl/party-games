@@ -65,7 +65,41 @@ public string GlowColorHex;   // 描边色
 
 ## 3. 缺陷 #1：流光「明显中断」——根因与修法
 
-### 3.1 根因 A（主因）：`Environment.TickCount64` 转 float，精度随开机时间劣化
+### 3.0 主因（审阅后修正）：名牌更新事件在玩家静止时根本不触发
+
+> 这一条是 Antigravity 反编译 `Dalamud.dll`（`NamePlateGui.OnRequestedUpdateDetour`、
+> `NamePlateUpdateHandler.IsUpdating`）核对出来的，比 3.1 的精度问题更致命。
+> 它才是「明显**中断**」这个词最准确的解释：**流光不是变慢，是彻底停住，然后一跳**。
+
+`INamePlateGui.OnNamePlateUpdate` **只在 `IsUpdating == true`（即 `(UpdateFlags & 1) != 0`）时触发**。
+玩家站着不动、血量/状态没变化时，名牌不会被置脏，事件就不来 —— 颜色停在最后一帧，
+直到镜头转动或状态变化才恢复，恢复瞬间直接跳到新相位。
+
+现有的 `NameplateService` 只订阅了 `OnNamePlateUpdate` 这一个事件，
+全工程从未调用 `INamePlateGui.RequestRedraw()`，也没有订阅 `OnDataUpdate`。
+
+**修法（必做）**：只要有动画特效在视野内，就按目标刷新率**主动请求重绘**：
+
+```csharp
+// Plugin.OnDraw() 里调用，约 60Hz
+private long lastRedrawMs;
+
+private void PumpRedraws()
+{
+    if (EffectClock.ElapsedMs - lastRedrawMs < 16) return;   // 16ms ≈ 60Hz
+    lastRedrawMs = EffectClock.ElapsedMs;
+    if (nameplateService.HasAnimatedProfile)                 // 视野里有动画玩家才调
+        namePlateGui.RequestRedraw();
+}
+```
+
+`HasAnimatedProfile` 由 `NameplateService` 在每帧解析 profile 时维护：当前视野内是否存在
+`EffectId` 属于动画类（`GradientWave / GradientPulse / Rainbow / Aurora / Neon / Fire / Ice / Fade`）的玩家。
+没有动画玩家时**不要**调 `RequestRedraw`，别白烧帧。
+
+**验收**：站着不动盯自己的名牌看 30 秒，流光必须一直在走。
+
+### 3.1 根因 A：`Environment.TickCount64` 转 float，精度随开机时间劣化
 
 `ColorHelper.BuildStyledName()` 第 94 行：
 
@@ -77,7 +111,7 @@ float timePhase = (float)((Environment.TickCount64 / 1000.0) * Math.Clamp(flowSp
 
 | 开机时长 | 秒数 | float 在该量级的精度 | 后果 |
 |---|---|---|---|
-| 1 小时 | 3.6e3 | ~0.0005 s | 正常 |
+| 1 小时 | 3.6e3 | ~0.000244 s | 正常 |
 | 1 天 | 8.6e4 | ~0.0078 s | 轻微顿挫 |
 | 10 天 | 8.6e5 | ~0.0625 s | **每秒只更新 16 次，肉眼可见跳格** |
 | 30 天 | 2.6e6 | ~0.25 s | **几乎冻住，然后突然跳一格** |
@@ -107,9 +141,16 @@ i / (float)Math.Max(4, text.Length)
 
 `BuildStyledName` 被每个名牌各调一次，每次重新读 `TickCount64`。同一帧内不同玩家的相位不一致，快速转动视角时相邻名牌的流动不同步，观感像「错帧」。
 
-### 3.5 修复方案（照抄 Honorific 的整数步进）
+### 3.5 修复方案：连续相位 + 色带插值（**不要**用整数步进）
 
-新增 `Plugin/Effects/EffectClock.cs`：
+> **审阅修正**：我最初写的「照抄 Honorific 的整数步进」（`ms / 15` 取整再乘 speed）**不行**：
+> ① 先整除 15 再乘非整数 speed，步长会在 +1/+2 之间交替；
+> ② 15ms 步进和 60Hz（16.67ms）会拍频，周期性连跳 2 格；
+> ③ 低速（0.2x）时掉到约 13Hz，肉眼就是一顿一顿。
+>
+> 正确做法是**用 double 算连续相位，再对相邻两格做插值**：刷新率再低，颜色也是连续的。
+
+`Plugin/Effects/EffectClock.cs`：
 
 ```csharp
 using System.Diagnostics;
@@ -117,48 +158,57 @@ using System.Diagnostics;
 namespace NameplateSync.Effects;
 
 /// <summary>
-/// 全局特效时钟。整数毫秒步进，永不因为运行时间长而丢精度。
-/// 每帧只采样一次，同帧内所有名牌共享同一相位。
+/// 全局特效时钟。double 秒，永不失精度；每帧只采样一次，同帧内所有名牌共享同一相位。
 /// </summary>
 public static class EffectClock
 {
     private static readonly Stopwatch Watch = Stopwatch.StartNew();
 
-    /// <summary>帧号，用于判断本帧是否已采样。</summary>
-    public static long Frame { get; private set; }
-
-    /// <summary>当前毫秒（自插件加载起）。</summary>
+    /// <summary>自插件加载起的毫秒数。</summary>
     public static long ElapsedMs { get; private set; }
 
-    /// <summary>在 Plugin.OnDraw / OnNamePlateUpdate 入口调用一次。</summary>
+    /// <summary>自插件加载起的秒数（double）。所有相位计算只用这个。</summary>
+    public static double Seconds => ElapsedMs / 1000.0;
+
+    /// <summary>在 Plugin.OnDraw() 开头调用，每帧一次。</summary>
     public static void Sample() => ElapsedMs = Watch.ElapsedMilliseconds;
-
-    /// <summary>
-    /// 色带索引。整数运算 + 取模，天然循环无缝，不存在溢出/精度问题。
-    /// </summary>
-    /// <param name="paletteLength">色带长度（>=2）</param>
-    /// <param name="speed">速度倍率（0.1 ~ 5.0）</param>
-    /// <param name="charOffset">字符偏移（Wave 模式传字符下标，Pulse 传 0）</param>
-    /// <param name="msPerStep">每格毫秒数，默认 15（约 66 格/秒）</param>
-    public static int PaletteIndex(int paletteLength, float speed, int charOffset = 0, int msPerStep = 15)
-    {
-        if (paletteLength < 2) paletteLength = 2;
-        if (msPerStep < 1) msPerStep = 1;
-
-        long ticks = ElapsedMs / msPerStep;          // 整数格
-        long advance = (long)(ticks * speed);         // 倍率放大，仍是 long
-        long i = (advance + charOffset) % paletteLength;
-        if (i < 0) i += paletteLength;
-        return (int)i;
-    }
 }
+```
+
+取色放在 `Palette` 上，**连续采样 + 插值**：
+
+```csharp
+/// <summary>
+/// 连续取色：把相位映射到色带上的浮点位置，再对相邻两格插值。
+/// 这是消除跳格的关键 —— 帧率再低，颜色也是连续的。
+/// </summary>
+/// <param name="seconds">EffectClock.Seconds</param>
+/// <param name="speed">速度倍率 0.1~5.0</param>
+/// <param name="charOffset">字符偏移。Wave 传字符下标 i，Pulse 传 0</param>
+/// <param name="stepsPerSecond">每秒走过多少格色带，建议 8~20</param>
+public Vector3 SampleAt(double seconds, float speed, int charOffset, float stepsPerSecond = 12f)
+{
+    if (Length < 2) return Vector3.Zero;
+
+    double pos = seconds * speed * stepsPerSecond + charOffset;   // 浮点格位置
+    int i0 = (int)Math.Floor(pos);
+    float f = (float)(pos - i0);                                  // [0,1) 小数部分
+    int a = Mod(i0, Length);
+    int b = Mod(i0 + 1, Length);
+
+    var c0 = new Vector3(Colours[a, 0], Colours[a, 1], Colours[a, 2]) / 255f;
+    var c1 = new Vector3(Colours[b, 0], Colours[b, 1], Colours[b, 2]) / 255f;
+    return Vector3.Lerp(c0, c1, f);
+}
+
+private static int Mod(int v, int m) { var r = v % m; return r < 0 ? r + m : r; }
 ```
 
 调用约定：
 
 - `Plugin.OnDraw()` 开头 `EffectClock.Sample();`（每帧一次）
-- `NameplateService.OnNamePlateUpdate` 里**不要**再采样，直接用 `EffectClock.ElapsedMs`
-- 任何地方禁止再出现 `Environment.TickCount64` / `DateTime.Now` 作为动画时间源
+- **禁止**再出现 `Environment.TickCount64` / `DateTime.Now` 作为动画时间源
+- **禁止**把毫秒当秒用：所有 `sin(t * k)` 里的 `t` 必须是 `EffectClock.Seconds`（见 §7.1 的修正）
 
 **验收**：把游戏放置 30 分钟后，流光仍然平滑；速度为 1.0 时肉眼看不到跳格。
 
@@ -177,55 +227,55 @@ float nx = (root->AtkResNode.X + nameText->AtkResNode.X) * scale;
 `AtkResNode` 有现成的 `ScreenX` / `ScreenY`（`float`），是渲染管线算好的最终屏幕位置，直接读：
 
 ```csharp
+// 统一约定：本方法返回「ImGui 绝对坐标」，外层 drawList 直接用，不要再加 vp.Pos。
 var nameText = npObj.NameText;
-if (nameText != null && nameText->AtkResNode.IsVisible())
-{
-    float nx = nameText->AtkResNode.ScreenX;
-    float ny = nameText->AtkResNode.ScreenY;
-    float nw = nameText->AtkResNode.Width  * nameText->AtkResNode.ScaleX;
-    float nh = nameText->AtkResNode.Height * nameText->AtkResNode.ScaleY;
+if (nameText == null || !nameText->AtkResNode.IsVisible())
+    return false;                        // 名牌不可见 → 不画，绝不悬空
 
-    // ScreenX/Y 是左上角，转成中心
-    center    = new Vector2(nx + nw * 0.5f, ny + nh * 0.5f);
-    halfWidth = Math.Max(16f, nw * 0.5f);
-    return true;
-}
+float nx = nameText->AtkResNode.ScreenX + vp.Pos.X;
+float ny = nameText->AtkResNode.ScreenY + vp.Pos.Y;
+
+// 宽度：优先用名牌对象自己的 TextW（游戏已算好文本宽），再乘累计缩放
+float textW = npObj.TextW > 0 ? npObj.TextW : nameText->AtkResNode.Width;
+float nw = textW * addon->Scale * nameText->AtkResNode.ScaleX;
+float nh = nameText->AtkResNode.Height * addon->Scale * nameText->AtkResNode.ScaleY;
+
+center    = new Vector2(nx + nw * 0.5f, ny + nh * 0.5f);
+halfWidth = Math.Max(16f, nw * 0.5f);
+return true;
 ```
 
 `AtkComponentNode` 兜底分支同样改用 `root->AtkResNode.ScreenX/ScreenY`。
 
 保留 `OverlayOffsetX/Y` 作为用户的**微调**手段，但默认值应改成 `0`。
 
-> **健壮性兜底（必须实现）**：`ScreenX/ScreenY` 在节点被隐藏、刚出现、或被 UI 钳制时可能是 `0` 或陈旧值。
+> **坐标系统一（审阅指出这里原本会双倍偏移）**：
 >
-> 为此把方法签名改成带上角色对象（现有实现只有 `entityId`，拿不到世界坐标）：
-> ```csharp
-> private unsafe bool TryGetNamePlateScreenCenter(
->     IPlayerCharacter pc, out Vector2 center, out float halfWidth)
-> {
->     // ...前面按 entityId 找到 npObj 的分支...
+> - `GameGui.WorldToScreen` **内部已经加过 `MainViewport.Pos`**；
+>   `AtkResNode.ScreenX/ScreenY` 是游戏客户区坐标，**不含** `vp.Pos`。
+>   两者混在一个函数里返回，必须统一成同一种坐标系：
+>   - AtkRes 分支：`+ vp.Pos`
+>   - WorldToScreen 分支：**不再加**（它已经含了）
+>   - 外层 `DrawStickersOverlay`：**删掉 `vp.Pos.X +` / `vp.Pos.Y +`**，直接用返回值
 >
->     // 明显无效 → 回退到世界坐标投影
->     if ((nx <= 0f && ny <= 0f) ||
->         nx > ImGui.GetIO().DisplaySize.X * 2 || ny > ImGui.GetIO().DisplaySize.Y * 2)
->     {
->         var head = pc.Position + new Vector3(0f, 1.55f, 0f);
->         if (!gameGui.WorldToScreen(head, out var proj)) return false;
->         center = proj;
->         halfWidth = Math.Clamp(48f, 16f, 200f);
->         return true;
->     }
+> - **名牌不可见时直接 `return false` 跳过绘制**，不要回退到
+>   `WorldToScreen(pc.Position + (0, 1.55f, 0))` —— 那会在没有名牌的地方画一个悬空贴纸，
+>   而且固定 `1.55f` 对拉拉肥 / 鲁加 / 坐骑的身高都不准。
+>   只有在 `ScreenX == 0 && ScreenY == 0`（节点刚创建、位置未初始化）时才允许短暂兜底 1~2 帧。
 >
->     // ...正常返回真实坐标...
-> }
-> ```
-> 调用点相应改成 `TryGetNamePlateScreenCenter(pc, out var npCenter, out var realHalfW)`。
+> - 有效性判断用 **`||`**（单轴越界也要判），范围用 `MainViewport.Size`，不要用 `DisplaySize * 2`：
 >
-> **验收时必须实测三种情况**：① UI 缩放 100/150/200%；② 名牌位于屏幕边缘（被钳制）；
-> ③ 刚进入视野的玩家（节点刚出现）。三种都对才算修好。
+>   ```csharp
+>   var size = ImGuiHelpers.MainViewport.Size;
+>   if (nx < -size.X || ny < -size.Y || nx > size.X * 2f || ny > size.Y * 2f) return false;
+>   ```
 >
-> 如果实测发现 `ScreenX` 在某些 UI 缩放下整体偏移一个固定量，再补一个按 `addon->Scale` 的校正系数，
-> **不要**用 `OverlayOffsetX/Y` 去补（那是给用户微调用的）。
+> **验收时必须实测四种情况**：① UI 缩放 100/150/200%；② 名牌在屏幕边缘（被钳制）；
+> ③ 刚进入视野的玩家（节点刚出现）；④ 窗口模式且窗口不在 (0,0)（验证没有双倍 `vp.Pos`）。
+> 四种都对才算修好。
+>
+> 如果实测仍有固定偏移，再补按 `addon->Scale` 的校正系数，**不要**用 `OverlayOffsetX/Y` 去补
+> （那是给用户微调用的）。
 
 ---
 
@@ -418,6 +468,9 @@ public void Migrate()
 **这是本次最核心的文件。** 把 `ColorHelper.BuildStyledName` 的逻辑搬过来并重写。
 
 ```csharp
+using System.Buffers;
+using System.Text;
+
 public static class EffectRenderer
 {
     /// <summary>主入口：生成带颜色的 SeString。每帧调用。</summary>
@@ -425,37 +478,71 @@ public static class EffectRenderer
     {
         if (string.IsNullOrEmpty(text)) return SeString.Empty;
 
-        var effect = (TextEffect)p.EffectId;
-        if (effect == TextEffect.Static || text.Length == 1)
-            return BuildFlat(text, palette, p);
+        // 远端旧版本玩家的 Profile 可能还没迁移过，这里兜底，避免 (TextEffect)(-1) 越界
+        if (p.EffectId < 0) p.Migrate();
 
-        // 预计算每个字符的主色/描边色，再一次性构建 SeString
-        Span<uint> fg   = stackalloc uint[text.Length];
-        Span<uint> edge = stackalloc uint[text.Length];
-        Compute(effect, text.Length, p, palette, fg, edge);
-        return Emit(text, fg, edge);
+        var effect = (TextEffect)p.EffectId;
+
+        // 按 Rune 数分配，不是 char 数：emoji 占 2 个 char，按 char 分配会错位
+        int n = 0;
+        foreach (var _ in text.EnumerateRunes()) n++;
+        if (n == 1) return BuildFlat(text, palette, p);
+
+        int[]? rented = null;
+        Span<uint> fg, edge;
+        if (n <= 96)
+        {
+            fg   = stackalloc uint[n];
+            edge = stackalloc uint[n];
+        }
+        else
+        {
+            rented = ArrayPool<int>.Shared.Rent(n * 2);
+            fg   = System.Runtime.InteropServices.MemoryMarshal.Cast<int, uint>(rented.AsSpan(0, n));
+            edge = System.Runtime.InteropServices.MemoryMarshal.Cast<int, uint>(rented.AsSpan(n, n));
+        }
+
+        try
+        {
+            Compute(effect, text, p, palette, fg, edge);   // 按 Rune 下标写入
+            return Emit(text, fg, edge);
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<int>.Shared.Return(rented);
+        }
     }
 }
 ```
 
 ### 7.1 取色表（每种特效的算法）
 
-设 `N = palette.Length`，`t = EffectClock.ElapsedMs`，`speed = clamp(p.FlowSpeed, 0.1f, 5f)`。
+设 `t = EffectClock.Seconds`（**秒，不是毫秒**）、`speed = clamp(p.FlowSpeed, 0.1f, 5f)`、
+`N = palette.Length`、`i` = 该字符的 Rune 下标。
 
-| 特效 | 主色索引 | 描边索引 | 备注 |
+所有随时间变化的特效都走 `Palette.SampleAt(t, speed, offset, stepsPerSecond)`（连续相位 + 插值，见 §3.5）。
+
+| 特效 | 主色 | 描边 | 备注 |
 |---|---|---|---|
-| `Static` | `0` | `0` 调暗 | 全段同色 |
-| `Gradient` | `⌊i / len * N⌋` | 主色调暗 | 静态 |
-| `GradientWave` | `PaletteIndex(N, speed, i)` | `PaletteIndex(N, speed*0.6f, i) ` 调暗 | **Honorific Wave** |
-| `GradientPulse` | `PaletteIndex(N, speed, 0)` | 同索引调暗 | **Honorific Pulse**，整段同步 |
-| `Rainbow` | `HsvToRgb((i/len*2 - t*0.18*speed) mod 1)` | 主色调暗 | 独立色相，不依赖色带 |
-| `Aurora` | `PaletteIndex(N, speed, i)` 再乘 `0.75+0.25*sin(t*0.8+i*0.5)` | 主色调暗 | 波浪 + 亮度呼吸 |
-| `Neon` | 色带第 0 格提饱和到 1.0 | 主色 × 1.4 提亮 | 主色饱和、描边更亮 |
-| `Fire` | 色带 `(N - 1 - ((t/20 + i*3) % N))` | 主色调暗 | 反向流动（向上） |
-| `Ice` | `PaletteIndex(N, speed*0.4f, i)` | 白偏冷 | 低频闪烁：`alpha = 0.85 + 0.15*sin(t*2+i)` |
-| `Fade` | `PaletteIndex(N, speed, 0)` | 主色调暗 | 整段呼吸明暗 |
+| `Static` | `SampleAt(0, speed, 0)` | 主色 × 0.45 | 全段同色 |
+| `Gradient` | 静态线性：`SampleAt(0, 0, i * N / n)` | 主色 × 0.45 | 不随时间动，不乘 speed |
+| `GradientWave` | `SampleAt(t, speed, i, 12)` | `SampleAt(t, speed*0.6f, i, 12)` × 0.45 | Honorific Wave |
+| `GradientPulse` | `SampleAt(t, speed, 0, 12)` | 同索引 × 0.45 | Honorific Pulse，整段同步 |
+| `Rainbow` | `HsvToRgb((i * 0.08 - t * speed * 0.15) mod 1)` | 主色 × 0.45 | `t` 是秒；不依赖色带 |
+| `Aurora` | `SampleAt(t, speed, i, 10)` × `(0.75 + 0.25*sin(t*1.2 + i*0.5))` | 主色 × 0.45 | 波浪 + 亮度呼吸 |
+| `Neon` | `SampleAt(t, speed, 0, 6)` 提到饱和 1.0 | 主色 × 1.4（可 >1，会 clamp） | 主色饱和、描边更亮 |
+| `Fire` | `SampleAt(-t, speed, i * 3, 10)`（负相位 = 反向/向上） | 主色 × 0.45 | **必须乘 speed** |
+| `Ice` | `SampleAt(t, speed * 0.4f, i, 6)` | 白偏冷 × (0.85~1.0 呼吸) | 闪烁用**描边亮度**，禁止用 alpha |
+| `Fade` | `SampleAt(t, speed, 0, 8)` × (0.55 + 0.45*sin(t*2)) | 主色 × 0.45 | 明暗呼吸用颜色亮度，**不用 alpha** |
 
-「主色调暗」= `Vector3 * 0.45f`，与现状 `edgeRgb = Lerp(baseGlow, fg*0.45f, 0.4f)` 保持一致。
+「主色 × 0.45」= `Vector3 * 0.45f`，与现状 `edgeRgb = Lerp(baseGlow, fg*0.45f, 0.4f)` 保持一致。
+
+**审阅修正的三条铁律**：
+
+1. **秒 vs 毫秒**：所有 `sin(...)`、`t * k` 里的 `t` 必须是 `EffectClock.Seconds`。
+   原方案把 `ElapsedMs`（毫秒）直接乘 `0.18 / 0.8 / 2`，会变成每秒 180 / 127 / 318 圈的高频频闪。
+2. **禁止依赖 alpha**：游戏名牌强制不透明（见 §1），`Ice`/`Fade` 的「呼吸」要用颜色明度实现。
+3. **`Fire` 不能忽略 `speed`**，否则滑杆对它无效。
 
 ### 7.2 输出 SeString
 
@@ -464,11 +551,16 @@ private static SeString Emit(string text, ReadOnlySpan<uint> fg, ReadOnlySpan<ui
 {
     var lb = new Lumina.Text.SeStringBuilder();
     int i = 0;
-    foreach (var c in text)          // 注意：用 rune 遍历，别用 text[i] 拆代理对
+    foreach (var rune in text.EnumerateRunes())   // 必须是 Rune：char 会把 emoji 拆成两个代理项
     {
-        lb.PushColorRgba(fg[i]);
-        lb.PushEdgeColorRgba(edge[i]);
-        lb.AppendChar(c);
+        var c = fg[i];
+        // 用四参重载，彻底绕开 uint 字节序（0xAABBGGRR）问题，也避免和旧 RgbToRgbaUInt 混用
+        lb.PushColorRgba((byte)c, (byte)(c >> 8), (byte)(c >> 16), (byte)(c >> 24));
+
+        var e = edge[i];
+        lb.PushEdgeColorRgba((byte)e, (byte)(e >> 8), (byte)(e >> 16), (byte)(e >> 24));
+
+        lb.Append(rune);          // 若 API 无 Append(Rune) 重载，则用 lb.Append(rune.ToString())
         lb.PopEdgeColor();
         lb.PopColor();
         i++;
@@ -477,19 +569,41 @@ private static SeString Emit(string text, ReadOnlySpan<uint> fg, ReadOnlySpan<ui
 }
 ```
 
-> 现有代码 `lb.Append(text[i].ToString())` 对代理对（emoji）会拆坏，顺手修掉。
+> **审阅修正**：原稿写了「用 rune 遍历」的注释，但代码是 `foreach (var c in text)` —— 那遍历的是
+> UTF-16 `char`，`AppendChar(代理项)` 在 Lumina 内部经 `Rune.TryCreate` 失败后会替换成 `U+FFFD`。
+> 必须真的改成 `EnumerateRunes()` + `Append(Rune)`，`fg/edge` 的长度也按 Rune 数算。
 
-### 7.3 缓存
+### 7.3 缓存（审阅后重新设计）
 
-`Emit` 每帧为每个玩家分配一个 SeString。20 人同屏 × 60fps = 1200 次/秒，必须做缓存：
+原稿的「按 `t / 50ms` 分片缓存」是**反效果**的：15ms 步进配 50ms 缓存，每次重算直接跨 3~4 格，
+等于自己制造了 20Hz 的跳格。**缓存的时间粒度必须 ≤ 一帧，或者干脆不含时间。**
+
+正确的分层：
 
 ```csharp
-// key = (播放器 key, 颜色指纹)，值 = SeString
-// 颜色指纹 = EffectId + Palette.Hash + FlowSpeed + (t / 50ms)  // 20Hz 刷新，肉眼够
-private static readonly Dictionary<(ulong, ulong), SeString> Cache = new();
+// 1) 静态特效（Static / Gradient）：只要文本和配置不变，就永远复用。
+//    这一层能吃掉绝大多数玩家 —— 大厅里 20 个人通常只有几个在动。
+private static readonly Dictionary<StaticKey, SeString> StaticCache = new();
+
+// 2) 动画特效：每帧必须重算（颜色在变），只在「同一帧内」复用。
+//    key 里带帧号，帧号变了自然 miss；每 120 帧清一次，防泄漏。
+private static readonly Dictionary<(StaticKey Key, long Frame), SeString> AnimatedCache = new();
+
+private readonly record struct StaticKey(
+    string Text, int EffectId, ulong PaletteHash, int SpeedBucket, int EdgeBucket);
 ```
 
-**关键**：缓存 key 里带时间片（`t / 50`），同一 50ms 内多个玩家/多次调用复用同一个 SeString，把 1200 次/秒降到约 60 次/秒。
+要点：
+
+- `StaticKey` **必须含 `Text`**（原稿没含，玩家改名后颜色不更新）。
+- `SpeedBucket = (int)(p.FlowSpeed * 10)`、`EdgeBucket = (int)(p.EdgeStrength * 10)`，把浮点转成离散 key，
+  避免浮点哈希不稳定。
+- `PaletteHash` 用色带内容的 FNV-1a（不是 `palette.Id`，自定义色带没有 Id）。
+- `AnimatedCache` 的 key 用 `EffectClock.ElapsedMs / 16` 作为帧号（16ms 一帧），**不要用 50ms**。
+- 每帧结尾 `if (frame % 120 == 0) AnimatedCache.Clear();`。
+
+预期分配量：20 人同屏、其中 5 人开动画 → `5 × 60 = 300` 次/秒 SeString 重建，
+静态的 15 人 0 开销。原稿假设的「1200 次/秒」是没区分动静的结果。
 
 ---
 
@@ -546,7 +660,7 @@ public static class ParticleSystem
 |---|---|---|
 | `Fireflies` | `x = cx + sin(t*0.4+seed*7)*halfW`, `y = cy + sin(t*0.3+seed*11)*14` | 小圆 + 外圈淡光晕（两个 `AddCircleFilled`，半径 1.6 / 3.2，alpha 0.9 / 0.25） |
 | `Bubbles` | `y = cy + 20 - life*40`，`x` 轻微摆动 | `AddCircle` 描边 + 左上角高光小圆 |
-| `Petals` | 下落 + `x += sin(t*2+seed)*6` + 旋转 | `AddEllipseFilled` 或两个三角拼成花瓣，rotation 随时间 |
+| `Petals` | 下落 + `x += sin(t*2+seed)*6` + 旋转 | **API 15 没有 `AddEllipseFilled`**。用 `AddConvexPolyFilled` 传 6~8 个顶点自己构造花瓣（顶点按 rotation 旋转），或退化成两个 `AddTriangleFilled` |
 | `Snow` | 下落，`x` 细摆 | `AddCircleFilled` 半径 1~2，白偏青 |
 | `Embers` | 上升且加速（`life^1.6`），亮度衰减 | 小圆，颜色从色带暖端插值到暗红 |
 | `Orbit` | `angle = t*1.2 + seed*2π`，椭圆 `a=halfW+14, b=8` | 圆点 + 前 3 帧位置的拖尾（`AddCircleFilled` 递减 alpha） |
@@ -594,13 +708,16 @@ ImGuiHelpers.SeStringWrapped(
         FontSize   = UiBuilder.DefaultFontSizePx * 1.6f,
         WrapWidth  = float.MaxValue,
         EdgeStrength = profile.EdgeStrength,
+        Edge       = true,                       // struct 默认 Edge=false，要显式开
     });
 ```
 
 要点：
 
 - **必须用和名牌完全相同的 `EffectRenderer.Build()` 产出**，否则预览和实际不一致（这是 Honorific 容易犯的错）。
-- 预览每帧重算（颜色在变），但可以复用 50ms 缓存。
+- 预览每帧重算（颜色在变），静态特效走 §7.3 的静态缓存，动画特效每帧重算（**不要**加 50ms 分片，见 §7.3 的修正）。
+- `SeStringDrawParams` 是 struct，默认 `Edge = false`；如果预览的 SeString 里没有 `PushEdgeColorRgba`，
+  要显式写 `Edge = true` 才能看到默认描边。
 - 预览区放在窗口顶部固定位置，横跨整行，背景画一个深色圆角底（方便看浅色特效）。
 - 再画一行「贴纸 + 粒子」的预览：用 `drawList.AddImage` 和 `ParticleSystem.Draw` 画在预览文字两侧。
 
@@ -609,8 +726,9 @@ ImGuiHelpers.SeStringWrapped(
 ```csharp
 public static class EffectPreview
 {
-    /// <summary>在当前位置画一块预览面板。返回本帧是否被点击。</summary>
-    public static void Draw(NameplateProfile profile, Palette palette, string sampleText);
+    /// <summary>在当前位置画一块预览面板。</summary>
+    /// <returns>SeStringDrawResult（含 Clicked），不要写成 void 却在注释里说返回点击状态。</returns>
+    public static SeStringDrawResult Draw(NameplateProfile profile, Palette palette, string sampleText);
 }
 ```
 
@@ -655,15 +773,27 @@ public static class EffectPreview
 
 ### 10.3 色带 → 配置的持久化
 
-`CustomPaletteHexes` 存 `string[]`，每项 `#RRGGBB`，按位置排序但**不存位置**（按数组顺序等分），简化同步体积：
+`CustomPaletteHexes` 存 `string[]`，每项 `#RRGGBB@100`（`@` 后是 0~100 的位置百分比）。
+**必须存位置** —— 否则 §10.2 的位置滑块拖了不生效，用户会以为坏了。
 
 ```csharp
-var stops = p.CustomPaletteHexes?
-    .Select((hex, i) => new ColourStop(i / (float)Math.Max(1, len - 1), ColorHelper.HexToVector3(hex)))
-    .ToArray();
+static string Encode(ColourStop s) =>
+    $"{ColorHelper.Vector3ToHex(s.Colour)}@{MathF.Round(s.Position * 100f):0}";
+
+static ColourStop Decode(string raw, int index, int total)
+{
+    var at = raw.LastIndexOf('@');
+    var hex = at > 0 ? raw[..at] : raw;
+    // 没有 @ 的旧数据按索引等分，保证向前兼容
+    var pos = at > 0 && float.TryParse(raw[(at + 1)..], out var v)
+        ? Math.Clamp(v / 100f, 0f, 1f)
+        : index / (float)Math.Max(1, total - 1);
+    return new ColourStop(pos, ColorHelper.HexToVector3(hex));
+}
 ```
 
-> 若将来需要精确位置，再升级成 `"#RRGGBB@50"` 格式。**本期不要做**，避免同步协议复杂化。
+体积：最多 8 个节点 × 约 12 字符 = 96 字符，同步不受影响。
+解码后按 `Position` 升序排序，再交给 `Palette.FromStops`。
 
 ---
 
@@ -673,12 +803,12 @@ var stops = p.CustomPaletteHexes?
 
 | 文件 | 内容 |
 |---|---|
-| `Plugin/Effects/EffectClock.cs` | 全局时钟 + `PaletteIndex` |
-| `Plugin/Effects/Palette.cs` | 色带数据结构 + `ColourStop` |
+| `Plugin/Effects/EffectClock.cs` | 全局时钟 + double 秒相位 |
+| `Plugin/Effects/Palette.cs` | 色带数据结构 + `ColourStop` + `SampleAt` |
 | `Plugin/Effects/PaletteUtil.cs` | 色带构建 / HSV 插值 / 转 RGBA |
 | `Plugin/Effects/PalettePresets.cs` | 10~14 套预设色带 |
 | `Plugin/Effects/TextEffect.cs` | 特效枚举 |
-| `Plugin/Effects/EffectRenderer.cs` | **核心**：特效 → SeString，含 50ms 缓存 |
+| `Plugin/Effects/EffectRenderer.cs` | **核心**：特效 → SeString，分层缓存（§7.3） |
 | `Plugin/Effects/ParticleKind.cs` | 粒子枚举 |
 | `Plugin/Effects/ParticleSystem.cs` | **核心**：9 种粒子绘制 |
 | `Plugin/Windows/EffectPreview.cs` | 预览面板 |
@@ -707,7 +837,39 @@ var stops = p.CustomPaletteHexes?
 1. **旧配置**：`FlowMode` / `StartColorHex` / `EndColorHex` / `GlowColorHex` 全部保留字段。`Migrate()` 只在新字段缺失（`EffectId == -1`）时执行一次。
 2. **旧客户端**：新版 Profile 多出的字段，旧客户端反序列化时会忽略（`System.Text.Json` / `Newtownsoft` 默认行为），不会崩。
 3. **服务器**：`SyncClient` 只要把整个 Profile 序列化就行，无需改协议。
-4. **JSON 体积**：`CustomPaletteHexes` 最多 8×7=56 字符，可接受。
+4. **JSON 体积**：`CustomPaletteHexes` 最多 8 个节点 × 约 12 字符 = 96 字符，可接受。
+5. **远端旧 Profile**：从服务器反序列化出来的 `EffectId` 可能是 `-1`（旧客户端上传的），
+   **不能**直接 `(TextEffect)p.EffectId` 强转。在 `EffectRenderer.Build` 入口和 `SyncClient`
+   收到 Profile 后各做一次 `if (p.EffectId < 0) p.Migrate();`（双保险）。
+
+### 12.1 现有代码的已知 bug（本次必须顺手修）
+
+**`ColorHelper.RgbToRgbaUInt` 的字节序写反了。**
+
+```csharp
+// 现状 —— 错的
+return (r << 24) | (g << 16) | (b << 8) | 0xFFu;   // 0xRRGGBBAA
+```
+
+Lumina 的 `PushColorRgba(uint)` / `PushEdgeColorRgba(uint)` 要的是 **`0xAABBGGRR`**（小端 ABGR）。
+按现在这样传进去，红色通道被当成 alpha、绿蓝互换 —— 结果是**颜色整体错乱**，
+而且 **alpha 由红色分量决定**：名字偏红的玩家会变成半透明甚至发黑，偏蓝的反而全不透明。
+这不只是难看，是会让人以为「颜色设置不生效」。
+
+修法（二选一，推荐第一种）：
+
+```csharp
+// 方案 A：直接用四参重载，根本不碰 uint 字节序
+lb.PushColorRgba(r, g, b, 255);
+lb.PushEdgeColorRgba(er, eg, eb, 255);
+
+// 方案 B：保留 uint，但修正打包顺序
+static uint ToAbgr(Vector3 rgb) =>
+    ((uint)0xFF << 24) | ((uint)(rgb.Z * 255) << 16) | ((uint)(rgb.Y * 255) << 8) | (uint)(rgb.X * 255);
+```
+
+`PaletteUtil.ToRgba`（§6.2）已经是正确的 `0xAABBGGRR`，只要**全工程统一走它**，
+不要再用旧的 `RgbToRgbaUInt`。
 
 ---
 
@@ -716,15 +878,15 @@ var stops = p.CustomPaletteHexes?
 | 项 | 上限 |
 |---|---|
 | 同屏名牌 | 100（游戏上限） |
-| SeString 重建频率 | ≤ 20Hz/玩家（靠 50ms 缓存） |
+| SeString 重建频率 | 动画玩家 ≤ 60Hz；静态玩家 **0 次**（命中静态缓存） |
 | 粒子总数 | ≤ 192 |
 | `EffectRenderer` 每秒分配 | 目标 < 200KB/s |
 | 20 人同屏帧率损失 | < 5% |
 
 必须做的：
 
-- `stackalloc` 复用于每字符颜色数组（长度 ≤ 64，超过才 new）。
-- `Dictionary` 缓存用 `Clear()` 而不是重建（每 5 秒清一次旧 key）。
+- 每字符颜色数组：`n <= 96` 用 `stackalloc`，超过走 `ArrayPool<int>`（见 §7 的 `Build`）。
+- 缓存只 `Clear()` 不重建；`AnimatedCache` 每 120 帧清一次。
 - 粒子用 `stackalloc` 或固定数组池，不要 LINQ。
 
 ---
@@ -743,18 +905,23 @@ var stops = p.CustomPaletteHexes?
 
 缺陷修复：
 
-- [ ] **连续观察 30 分钟，流光无跳格、无中断**（根因 A 的验收；与 §3.5 保持一致）
-- [ ] 观察不到速度归零的「顿点」（根因 B）
-- [ ] 2 字短名字也有明显流动（根因 C）
-- [ ] 转动视角时相邻名牌流动同步（根因 D）
-- [ ] 贴纸在 UI 缩放 100%/150%/200% 下都贴合名字（缺陷 #2）
-- [ ] 贴纸不再随视角漂移
+- [ ] **站着不动盯名牌 30 秒，流光一直在走**（§3.0 的 `RequestRedraw` 验收，这是「中断」的主因）
+- [ ] 连续观察 30 分钟，流光无跳格（§3.1 精度 + §3.5 插值的验收）
+- [ ] 观察不到速度归零的「顿点」（§3.2 sin 往返）
+- [ ] 2 字短名字也有明显流动（§3.3 按长度归一化）
+- [ ] 转动视角时相邻名牌流动同步（§3.4 每帧多次采样）
+- [ ] 贴纸在 UI 缩放 100%/150%/200% 下都贴合名字
+- [ ] **窗口模式且窗口不在 (0,0) 时贴纸不偏移**（验证没有双倍 `vp.Pos`）
+- [ ] 名牌被游戏隐藏时**不出现悬空贴纸**
+- [ ] 颜色通道正确：`#FF0000` 的描边显示为红色（验证字节序，见 §12.1）
+- [ ] emoji 名字（如 `🌸珊瑚`）不被替换成 `�`
 
 回归：
 
 - [ ] 贴纸功能、云同步、配置保存不受影响
 - [ ] `dotnet build -c Release` 0 warning 0 error
-- [ ] 旧包（1.0.0.8）配置能被新版本读取
+- [ ] 旧包（1.0.0.8）配置能被新版本读取，且 `EffectId == -1` 自动迁移
+- [ ] 色节点位置拖动后**重启游戏仍保留**（验证 §10.3 的 `@percent` 持久化）
 
 ---
 
@@ -762,7 +929,7 @@ var stops = p.CustomPaletteHexes?
 
 | 阶段 | 内容 | 可独立验证 |
 |---|---|---|
-| **P1** | `EffectClock` + `Palette` + `EffectRenderer` + 6 种特效 + 修坐标 | 流光不中断、颜色正确 |
+| **P1** | `EffectClock` + `RequestRedraw` 泵（§3.0）+ `Palette` + `EffectRenderer` + 6 种特效 + 修坐标 + 修字节序（§12.1） | 流光不中断、颜色正确 |
 | **P2** | 预览面板 + 色盘 UI + 色节点编辑 | 所见即所得 |
 | **P3** | `ParticleSystem` + 9 种粒子 | 粒子独立可选 |
 | **P4** | 缓存与性能优化、旧配置迁移、验收 | 帧率达标 |
@@ -801,3 +968,28 @@ public static RGB GetColourRGB(GradientStyle style, int chrIndex, int throttle, 
 - 每个阶段一个 PR，标题带阶段号
 - 提交前必须：`powershell -NoProfile -ExecutionPolicy Bypass -File .\verify-release.ps1 -Local` 通过
 - 版本号只改 `Plugin/NameplateSync.csproj` 一处，**不要手动改 `docs/pluginmaster.json`**（workflow 会自动同步）
+
+---
+
+## 18. 审阅修订记录（v2.1）
+
+本版已按 Antigravity 的事实性审核报告逐条修正。该报告结论为 `approved=false`、
+`riskLevel=high`、7 条 `issues` + 2 条 `suggestions`，
+依据是反编译本地 `Dalamud.dll` / `Lumina.dll` / `FFXIVClientStructs.dll` / `Dalamud.Bindings.ImGui.dll`（API 15）。
+原始报告见 bridge 的 job 输出：`jobs/review-20261210161707-830fe1/review.md`。
+
+| # | 审核发现 | 严重度 | 处理位置 |
+|---|---|---|---|
+| 1 | `OnNamePlateUpdate` 仅在 `(UpdateFlags & 1) != 0` 时触发，静止时流光停帧；全程没调 `RequestRedraw()` | high | **新增 §3.0** |
+| 2 | 50ms 缓存与 15ms 步进互相破坏；`ticks * speed` 仍丢精度；把毫秒当秒乘 | high | 重写 §3.5（连续相位+插值）、§7.1（统一秒）、§7.3（分层缓存） |
+| 3 | `WorldToScreen` 内部已含 `vp.Pos`，会双倍偏移；宽度漏乘 `addon->Scale`；用 `&&` 漏判单轴越界 | high | 重写 §4 |
+| 4 | `ImDrawListPtr.AddEllipseFilled` 在 API 15 中不存在 | high | §8.2 改用 `AddConvexPolyFilled` |
+| 5 | `foreach (var c in text)` 遍历的是 `char`，会拆坏 emoji 代理对 | medium | §7.2 改 `EnumerateRunes()` + `Append(Rune)` |
+| 6 | 缓存 key 未含文本；远端 `EffectId == -1` 未迁移就强转 | medium | §7.3、§12 第 5 条、§7 入口兜底 |
+| 7 | 位置滑块与「不存位置」矛盾；`stackalloc` 无阈值；`EffectPreview.Draw` 返回类型与注释不符；ULP 数值偏差 | low | §10.3 改存 `@percent`、§7 加 96 阈值、§9.2 改 `SeStringDrawResult`、§3.1 修正 |
+| S1 | 建议用四参 `PushColorRgba` 绕开字节序；旧 `RgbToRgbaUInt` 字节序是反的 | — | **新增 §12.1** |
+| S2 | `SeStringDrawParams` 默认 `Edge = false`，预览需显式打开 | — | §9.1 加 `Edge = true` |
+
+> 两点提醒：
+> - 第 1 条直接改写了「中断」的主因判断 —— 它是**事件不触发**，不是动画精度不够。
+> - 第 3 条与 §12.1 的字节序问题是**现有 1.0.0.8 就存在的真实 bug**，与特效无关，建议在 P1 一起修掉。
