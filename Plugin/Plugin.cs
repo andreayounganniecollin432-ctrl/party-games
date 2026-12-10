@@ -50,6 +50,10 @@ public sealed class Plugin : IDalamudPlugin
         config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         (config.MyProfile ??= new NameplateProfile()).Migrate();
 
+        // 老版本配置迁移：把明文的旧默认地址换成 WSS
+        if (config.Migrate())
+            pluginInterface.SavePluginConfig(config);
+
         var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
         stickerManager = new StickerManager(textureProvider, log, assemblyDir);
         syncClient = new SyncClient(config, log);
