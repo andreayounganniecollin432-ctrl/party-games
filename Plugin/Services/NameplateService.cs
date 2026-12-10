@@ -127,29 +127,29 @@ public class NameplateService : IDisposable
                 ? pc.Name.TextValue
                 : profile.CustomName;
 
-            // 估算名牌半宽，让贴纸与华丽特效自然贴合 ID 区域（加上主视口偏移 vp.Pos）
-            float approxHalfWidth = Math.Max(40f, displayName.Length * 8.0f);
+            // 使用用户可调的半宽与左右/上下偏移，精准适配不同长度的 ID
+            float halfWidth = Math.Clamp(profile.OverlayHalfWidth, 16f, 200f);
             float size = Math.Clamp(profile.StickerSize, 12f, 64f);
-            float cx = vp.Pos.X + screenPos.X;
+            float cx = vp.Pos.X + screenPos.X + profile.OverlayOffsetX;
             float cy = vp.Pos.Y + screenPos.Y + profile.StickerOffsetY;
 
-            // 华丽炫彩特效：呼吸光晕 + 扫光流光 + 闪烁四角星光粒子
+            // 仅保留星光粒子特效（去除中间长方块底纹）
             if (profile.EnableFancyFx && profile.FlowMode > 0)
             {
-                DrawFancyNameplateFx(drawList, cx, cy, approxHalfWidth, profile);
+                DrawSparklesFx(drawList, cx, cy, halfWidth, profile);
             }
 
             if (profile.EnableSticker && tex != null)
             {
                 if (profile.StickerPos is StickerPosition.Left or StickerPosition.Both)
                 {
-                    var min = new Vector2(cx - approxHalfWidth - size - profile.StickerOffsetX, cy - size * 0.5f);
+                    var min = new Vector2(cx - halfWidth - size - profile.StickerOffsetX, cy - size * 0.5f);
                     drawList.AddImage(tex.Handle, min, min + new Vector2(size, size));
                 }
 
                 if (profile.StickerPos is StickerPosition.Right or StickerPosition.Both)
                 {
-                    var min = new Vector2(cx + approxHalfWidth + profile.StickerOffsetX, cy - size * 0.5f);
+                    var min = new Vector2(cx + halfWidth + profile.StickerOffsetX, cy - size * 0.5f);
                     drawList.AddImage(tex.Handle, min, min + new Vector2(size, size));
                 }
             }
@@ -201,73 +201,35 @@ public class NameplateService : IDisposable
         dl.AddQuadFilled(pts[1], pts[3], pts[5], pts[7], color);
     }
 
-    private static void DrawFancyNameplateFx(ImDrawListPtr dl, float cx, float cy, float halfW, NameplateProfile profile)
+    private static void DrawSparklesFx(ImDrawListPtr dl, float cx, float cy, float halfW, NameplateProfile profile)
     {
         float t = (float)(Environment.TickCount64 / 1000.0) * Math.Clamp(profile.FlowSpeed, 0.2f, 3.0f);
         var startRgb = ColorHelper.HexToVector3(profile.StartColorHex);
         var endRgb = ColorHelper.HexToVector3(profile.EndColorHex);
 
-        // 1. 多层霓虹呼吸光晕底纹
-        float pulse = 0.75f + 0.25f * MathF.Sin(t * 2.6f);
-        var leftRgb = profile.FlowMode == 2 ? Hsv(t * 0.25f, 0.85f, 1f) : Vector3.Lerp(startRgb, endRgb, 0.5f + 0.5f * MathF.Sin(t * 1.4f));
-        var rightRgb = profile.FlowMode == 2 ? Hsv(t * 0.25f + 0.35f, 0.85f, 1f) : Vector3.Lerp(endRgb, startRgb, 0.5f + 0.5f * MathF.Sin(t * 1.4f));
-
-        var pMin = new Vector2(cx - halfW - 14f, cy - 14f);
-        var pMax = new Vector2(cx + halfW + 14f, cy + 14f);
-        dl.AddRectFilledMultiColor(
-            pMin, pMax,
-            ToImColor(leftRgb, 0.16f * pulse),
-            ToImColor(rightRgb, 0.16f * pulse),
-            ToImColor(rightRgb, 0.04f * pulse),
-            ToImColor(leftRgb, 0.04f * pulse));
-
-        // 底部流光光带（细长霓虹下划线）
-        float lineY = cy + 12f;
-        dl.AddRectFilledMultiColor(
-            new Vector2(cx - halfW - 6f, lineY),
-            new Vector2(cx + halfW + 6f, lineY + 2.5f),
-            ToImColor(leftRgb, 0.85f),
-            ToImColor(rightRgb, 0.85f),
-            ToImColor(rightRgb, 0.85f),
-            ToImColor(leftRgb, 0.85f));
-
-        // 2. 扫光流光高光条（周期性从左向右扫过）
-        float sweepCycle = (t * 0.65f) % 1.6f;
-        if (sweepCycle < 1.0f)
-        {
-            float sx = (cx - halfW - 10f) + sweepCycle * ((halfW + 10f) * 2f);
-            var sweepCol = ToImColor(new Vector3(1f, 1f, 1f), 0.38f * MathF.Sin(sweepCycle * MathF.PI));
-            dl.AddQuadFilled(
-                new Vector2(sx - 6f, cy - 12f),
-                new Vector2(sx + 6f, cy - 12f),
-                new Vector2(sx - 2f, cy + 12f),
-                new Vector2(sx - 14f, cy + 12f),
-                sweepCol);
-        }
-
-        // 3. 闪烁飘浮的四角星光粒子 + 微光光尘
+        // 均匀分布在 ID 周围的闪烁四角星光粒子 + 微光光尘
         int count = Math.Clamp(profile.SparkleCount, 4, 24);
         for (int i = 0; i < count; i++)
         {
             float seed = i * 1.6180339f;
             float life = (t * 0.55f + seed) % 1.0f;
-            float alpha = MathF.Sin(life * MathF.PI); // 渐入渐出
+            float alpha = MathF.Sin(life * MathF.PI);
             if (alpha <= 0.05f) continue;
 
-            float xNorm = ((seed * 3.7f) % 2.0f) - 1.0f;
-            float px = cx + xNorm * (halfW + 16f) + MathF.Sin(t * 1.5f + seed * 6f) * 4f;
-            float py = cy + 10f - life * 28f + MathF.Cos(seed * 9f) * 6f;
+            // 使用 Sin 保证左右对称均匀分布
+            float xNorm = MathF.Sin(i * 2.39996f);
+            float px = cx + xNorm * (halfW + 12f) + MathF.Sin(t * 1.5f + seed * 6f) * 3f;
+            float py = cy + 8f - life * 24f + MathF.Cos(i * 3.1f) * 5f;
 
             var starRgb = profile.FlowMode == 2
                 ? Hsv(t * 0.3f + seed * 0.4f, 0.65f, 1f)
                 : Vector3.Lerp(startRgb, endRgb, (seed * 2.3f) % 1.0f);
 
-            // 混合一点纯白让星光更闪耀
             starRgb = Vector3.Lerp(starRgb, Vector3.One, 0.35f);
 
             if (i % 2 == 0)
             {
-                float radius = (3.5f + (i % 3) * 1.6f) * (0.6f + 0.4f * alpha);
+                float radius = (3.5f + (i % 3) * 1.5f) * (0.6f + 0.4f * alpha);
                 DrawFourPointStar(dl, new Vector2(px, py), radius, ToImColor(starRgb, alpha * 0.95f), t * 1.2f + seed);
             }
             else

@@ -96,7 +96,7 @@ public class ConfigWindow : Window
                     p.FlowSpeed = speed;
 
                 var fancyFx = p.EnableFancyFx;
-                if (ImGui.Checkbox("开启华丽光晕 + 扫光 + 星光粒子特效", ref fancyFx))
+                if (ImGui.Checkbox("开启星光粒子特效", ref fancyFx))
                     p.EnableFancyFx = fancyFx;
 
                 if (p.EnableFancyFx)
@@ -226,12 +226,20 @@ public class ConfigWindow : Window
                 if (ImGui.SliderFloat("贴纸大小 (px)", ref size, 14f, 48f, "%.0f"))
                     p.StickerSize = size;
 
+                var ovX = p.OverlayOffsetX;
+                if (ImGui.SliderFloat("整体左右移动 (px)", ref ovX, -150f, 150f, "%.0f"))
+                    p.OverlayOffsetX = ovX;
+
+                var ovW = p.OverlayHalfWidth;
+                if (ImGui.SliderFloat("ID 适配宽度 (px)", ref ovW, 16f, 180f, "%.0f"))
+                    p.OverlayHalfWidth = ovW;
+
                 var offX = p.StickerOffsetX;
-                if (ImGui.SliderFloat("水平间距 (px)", ref offX, -60f, 60f, "%.0f"))
+                if (ImGui.SliderFloat("贴纸额外间距 (px)", ref offX, -60f, 60f, "%.0f"))
                     p.StickerOffsetX = offX;
 
                 var offY = p.StickerOffsetY;
-                if (ImGui.SliderFloat("垂直微调 (px)", ref offY, -120f, 120f, "%.0f"))
+                if (ImGui.SliderFloat("整体上下微调 (px)", ref offY, -120f, 120f, "%.0f"))
                     p.StickerOffsetY = offY;
             }
         }

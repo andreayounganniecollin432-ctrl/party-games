@@ -1,33 +1,16 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin.Services;
-using Lumina.Excel.Sheets;
 
 namespace NameplateSync.Services;
 
 public class ColorHelper
 {
-    private readonly List<(ushort Id, Vector3 Rgb)> uiColors = new();
-
     public ColorHelper(IDataManager dataManager)
     {
-        var sheet = dataManager.GetExcelSheet<UIColor>();
-        if (sheet == null) return;
-
-        foreach (var row in sheet)
-        {
-            // UIColor.Dark / Light 存储格式为 RRGGBBAA (大端或 RGBA)
-            var rgba = row.Dark;
-            if (rgba == 0) continue;
-
-            byte r = (byte)((rgba >> 24) & 0xFF);
-            byte g = (byte)((rgba >> 16) & 0xFF);
-            byte b = (byte)((rgba >> 8) & 0xFF);
-            uiColors.Add(((ushort)row.RowId, new Vector3(r / 255f, g / 255f, b / 255f)));
-        }
+        // 真彩色模式直接使用 Lumina PushColorRgba / PushEdgeColorRgba，不再受 UIColor 调色板限制
     }
 
     public static Vector4 HexToVector4(string hex, float alpha = 1f)
@@ -62,22 +45,12 @@ public class ColorHelper
         return $"#{r:X2}{g:X2}{b:X2}";
     }
 
-    public ushort FindNearestUiColorId(Vector3 targetRgb)
+    private static uint RgbToRgbaUInt(Vector3 rgb)
     {
-        ushort bestId = 1;
-        float bestDist = float.MaxValue;
-
-        foreach (var (id, rgb) in uiColors)
-        {
-            var dist = Vector3.DistanceSquared(targetRgb, rgb);
-            if (dist < bestDist)
-            {
-                bestDist = dist;
-                bestId = id;
-            }
-        }
-
-        return bestId;
+        uint r = (uint)Math.Clamp((int)(rgb.X * 255f), 0, 255);
+        uint g = (uint)Math.Clamp((int)(rgb.Y * 255f), 0, 255);
+        uint b = (uint)Math.Clamp((int)(rgb.Z * 255f), 0, 255);
+        return (r << 24) | (g << 16) | (b << 8) | 0xFFu;
     }
 
     private static Vector3 HsvToRgb(float h, float s, float v)
@@ -99,7 +72,7 @@ public class ColorHelper
     }
 
     /// <summary>
-    /// 构造带纯色、渐变色或炫彩流光 + 描边色的 SeString
+    /// Honorific 同款：使用 Lumina 24位真彩色 PushColorRgba + PushEdgeColorRgba 渲染丝滑动态流光字体
     /// </summary>
     public SeString BuildStyledName(
         string text,
@@ -110,70 +83,72 @@ public class ColorHelper
         int flowMode = 0,
         float flowSpeed = 1.0f)
     {
-        var builder = new SeStringBuilder();
         if (string.IsNullOrEmpty(text))
-            return builder.Build();
+            return SeString.Empty;
 
-        var startVec = HexToVector4(startHex);
-        var endVec = HexToVector4(endHex);
-        var glowVec = HexToVector4(glowHex);
-
-        var startRgb = new Vector3(startVec.X, startVec.Y, startVec.Z);
-        var endRgb = new Vector3(endVec.X, endVec.Y, endVec.Z);
-        var glowId = FindNearestUiColorId(new Vector3(glowVec.X, glowVec.Y, glowVec.Z));
-
-        builder.AddUiGlow(glowId);
+        var lb = new Lumina.Text.SeStringBuilder();
+        var startRgb = HexToVector3(startHex);
+        var endRgb = HexToVector3(endHex);
+        var baseGlowRgb = HexToVector3(glowHex);
 
         float timePhase = (float)((Environment.TickCount64 / 1000.0) * Math.Clamp(flowSpeed, 0.1f, 5.0f));
 
         if (flowMode == 2)
         {
-            // 炫彩彩虹流光（HSV 全色谱流动）
+            // 炫彩彩虹真彩色流光（文字色 + 描边发光色同时丝滑流动）
             for (int i = 0; i < text.Length; i++)
             {
-                float hue = (i / (float)Math.Max(6, text.Length) - timePhase * 0.35f);
-                var rgb = HsvToRgb(hue, 0.78f, 1.0f);
-                var colorId = FindNearestUiColorId(rgb);
-                builder.AddUiForeground(colorId);
-                builder.AddText(text[i].ToString());
-                builder.AddUiForegroundOff();
+                float hue = (i / (float)Math.Max(5, text.Length) - timePhase * 0.35f);
+                var fgRgb = HsvToRgb(hue, 0.72f, 1.0f);
+                var edgeRgb = HsvToRgb(hue + 0.08f, 0.90f, 0.45f);
+
+                lb.PushColorRgba(RgbToRgbaUInt(fgRgb));
+                lb.PushEdgeColorRgba(RgbToRgbaUInt(edgeRgb));
+                lb.Append(text[i].ToString());
+                lb.PopEdgeColor();
+                lb.PopColor();
             }
         }
         else if (flowMode == 1)
         {
-            // 双色往返流光
+            // 双色往返真彩色流光
             for (int i = 0; i < text.Length; i++)
             {
-                float pos = (i / (float)Math.Max(4, text.Length)) - timePhase * 0.5f;
+                float pos = (i / (float)Math.Max(4, text.Length)) - timePhase * 0.45f;
                 float t = 0.5f + 0.5f * MathF.Sin(pos * MathF.PI * 2f);
-                var lerpRgb = Vector3.Lerp(startRgb, endRgb, t);
-                var colorId = FindNearestUiColorId(lerpRgb);
-                builder.AddUiForeground(colorId);
-                builder.AddText(text[i].ToString());
-                builder.AddUiForegroundOff();
+                var fgRgb = Vector3.Lerp(startRgb, endRgb, t);
+                var edgeRgb = Vector3.Lerp(baseGlowRgb, fgRgb * 0.45f, 0.4f);
+
+                lb.PushColorRgba(RgbToRgbaUInt(fgRgb));
+                lb.PushEdgeColorRgba(RgbToRgbaUInt(edgeRgb));
+                lb.Append(text[i].ToString());
+                lb.PopEdgeColor();
+                lb.PopColor();
             }
         }
         else if (!useGradient || text.Length <= 1)
         {
-            var colorId = FindNearestUiColorId(startRgb);
-            builder.AddUiForeground(colorId);
-            builder.AddText(text);
-            builder.AddUiForegroundOff();
+            lb.PushColorRgba(RgbToRgbaUInt(startRgb));
+            lb.PushEdgeColorRgba(RgbToRgbaUInt(baseGlowRgb));
+            lb.Append(text);
+            lb.PopEdgeColor();
+            lb.PopColor();
         }
         else
         {
             for (int i = 0; i < text.Length; i++)
             {
                 float t = (float)i / (text.Length - 1);
-                var lerpRgb = Vector3.Lerp(startRgb, endRgb, t);
-                var colorId = FindNearestUiColorId(lerpRgb);
-                builder.AddUiForeground(colorId);
-                builder.AddText(text[i].ToString());
-                builder.AddUiForegroundOff();
+                var fgRgb = Vector3.Lerp(startRgb, endRgb, t);
+
+                lb.PushColorRgba(RgbToRgbaUInt(fgRgb));
+                lb.PushEdgeColorRgba(RgbToRgbaUInt(baseGlowRgb));
+                lb.Append(text[i].ToString());
+                lb.PopEdgeColor();
+                lb.PopColor();
             }
         }
 
-        builder.AddUiGlowOff();
-        return builder.Build();
+        return SeString.Parse(lb.GetViewAsSpan());
     }
 }

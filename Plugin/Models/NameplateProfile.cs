@@ -48,9 +48,19 @@ public class NameplateProfile
     public bool EnableFancyFx { get; set; } = true;
 
     /// <summary>
-    /// 特效粒子数量（6 ~ 24）
+    /// 特效粒子数量（4 ~ 24）
     /// </summary>
     public int SparkleCount { get; set; } = 12;
+
+    /// <summary>
+    /// 整体水平偏移（左右移动，适配不同长度的 ID / 部队简称）
+    /// </summary>
+    public float OverlayOffsetX { get; set; } = 0f;
+
+    /// <summary>
+    /// 贴纸与粒子分布半宽（适配不同长度的 ID）
+    /// </summary>
+    public float OverlayHalfWidth { get; set; } = 48f;
 
     /// <summary>
     /// 起始颜色 / 纯色 (Hex, 如 #FF9EBB)
