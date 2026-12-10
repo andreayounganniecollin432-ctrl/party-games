@@ -20,6 +20,10 @@ public class ConfigWindow : Window
     private string customPngPath = string.Empty;
     private string importMessage = string.Empty;
 
+    // 改动自动同步：拖动滑块时不要每帧都发网络，节流到 0.8 秒
+    private string lastFingerprint = string.Empty;
+    private DateTime lastAutoSyncUtc = DateTime.MinValue;
+
     public ConfigWindow(
         Plugin plugin,
         Configuration config,
@@ -94,17 +98,18 @@ public class ConfigWindow : Window
                 var speed = p.FlowSpeed;
                 if (ImGui.SliderFloat("流光速度", ref speed, 0.2f, 3.0f, "%.1fx"))
                     p.FlowSpeed = speed;
+            }
 
-                var fancyFx = p.EnableFancyFx;
-                if (ImGui.Checkbox("开启星光粒子特效", ref fancyFx))
-                    p.EnableFancyFx = fancyFx;
+            // 粒子独立于流光模式：选了「静态」配色也能有星光粒子
+            var fancyFx = p.EnableFancyFx;
+            if (ImGui.Checkbox("开启星光粒子特效", ref fancyFx))
+                p.EnableFancyFx = fancyFx;
 
-                if (p.EnableFancyFx)
-                {
-                    var cnt = p.SparkleCount;
-                    if (ImGui.SliderInt("星光粒子数量", ref cnt, 4, 24))
-                        p.SparkleCount = cnt;
-                }
+            if (p.EnableFancyFx)
+            {
+                var cnt = p.SparkleCount;
+                if (ImGui.SliderInt("星光粒子数量", ref cnt, 4, 24))
+                    p.SparkleCount = cnt;
             }
 
             ImGui.TextUnformatted("一键配色预设:");
@@ -273,6 +278,49 @@ public class ConfigWindow : Window
         {
             SaveAndSync();
         }
+
+        // 任何一项改动（粒子开关、数量、颜色、贴纸…）都会在 0.8 秒内自动上云，
+        // 不用再依赖玩家记得点上面那个按钮。
+        AutoSyncIfChanged();
+    }
+
+    /// <summary>配置有变化就自动保存并同步，节流 0.8 秒；关闭窗口时强制同步一次。</summary>
+    private void AutoSyncIfChanged(bool force = false)
+    {
+        var p = config.MyProfile;
+        var fp = string.Join('|',
+            p.Enabled, p.CustomName, p.UseGradient, p.FlowMode, p.FlowSpeed,
+            p.EnableFancyFx, p.SparkleCount,
+            p.StartColorHex, p.EndColorHex, p.GlowColorHex,
+            p.EnableSticker, p.StickerId, p.StickerPos, p.StickerSize,
+            p.OverlayOffsetX, p.OverlayHalfWidth, p.StickerOffsetX, p.StickerOffsetY,
+            p.CustomStickerBase64?.Length ?? 0);
+
+        if (fp == lastFingerprint)
+            return;
+
+        var now = DateTime.UtcNow;
+        // 节流期间不更新 fingerprint，下一帧会重试，保证最后一次改动一定会发出去
+        if (!force && (now - lastAutoSyncUtc).TotalMilliseconds < 800)
+            return;
+
+        lastFingerprint = fp;
+        lastAutoSyncUtc = now;
+
+        try
+        {
+            SaveAndSync();
+        }
+        catch
+        {
+            // 网络暂时不可用时不要打断 UI，下次改动会再试
+        }
+    }
+
+    public override void OnClose()
+    {
+        AutoSyncIfChanged(force: true);
+        base.OnClose();
     }
 
     private void TryImportCustomPng()

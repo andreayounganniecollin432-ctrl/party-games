@@ -115,7 +115,8 @@ public class NameplateService : IDisposable
                 continue;
 
             var profile = ResolveProfile(pc);
-            if (profile == null || (!profile.EnableSticker && !(profile.EnableFancyFx && profile.FlowMode > 0)))
+            // 贴纸和粒子各自独立开关，不再要求 FlowMode > 0
+            if (profile == null || (!profile.EnableSticker && !profile.EnableFancyFx))
                 continue;
 
             var tex = profile.EnableSticker
@@ -136,8 +137,8 @@ public class NameplateService : IDisposable
             float cx = vp.Pos.X + npCenter.X + profile.OverlayOffsetX;
             float cy = vp.Pos.Y + npCenter.Y + profile.StickerOffsetY;
 
-            // 仅保留星光粒子特效（去除中间长方块底纹）
-            if (profile.EnableFancyFx && profile.FlowMode > 0)
+            // 星光粒子特效：独立于流光模式，纯色名字也能有粒子
+            if (profile.EnableFancyFx)
             {
                 DrawSparklesFx(drawList, cx, cy, halfWidth, profile);
             }
