@@ -13,10 +13,15 @@ permissions:
 
 jobs:
   build:
+    # 这个 workflow 自己 push 的「版本同步」提交不要再触发一次构建，避免无限循环。
+    # （Pages 部署由 push 事件另外驱动，不受这里影响。）
+    if: github.actor != 'github-actions[bot]'
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -38,23 +43,90 @@ jobs:
       - name: Package NameplateSync.zip
         shell: pwsh
         run: |
+          # Dalamud.NET.Sdk 会把可直接分发的包放在 bin/Release/<AssemblyName>/latest.zip
           $builtZip = "Plugin/bin/Release/NameplateSync/latest.zip"
           if (Test-Path $builtZip) {
             Copy-Item $builtZip "NameplateSync.zip" -Force
           } else {
-            Compress-Archive -Path "Plugin/bin/Release/*" -DestinationPath "NameplateSync.zip" -Force
+            # 兜底：只打 bin/Release 根目录的构件，绝不要把 NameplateSync 子目录也打进去
+            $out = "Plugin/bin/Release"
+            $items = @('NameplateSync.dll', 'NameplateSync.json', 'NameplateSync.deps.json') |
+              ForEach-Object { Join-Path $out $_ } |
+              Where-Object { Test-Path $_ }
+            if ($items.Count -lt 3) { throw "编译产物不全，缺 dll/json/deps.json" }
+            Compress-Archive -Path $items -DestinationPath "NameplateSync.zip" -Force
           }
-          Copy-Item "NameplateSync.zip" "docs/NameplateSync.zip" -Force
+          if (-not (Test-Path "NameplateSync.zip")) { throw "没有生成 NameplateSync.zip" }
+          Write-Host ("packaged: {0:N0} bytes" -f (Get-Item "NameplateSync.zip").Length)
 
-      - name: Commit docs/NameplateSync.zip for GitHub Pages
+      # 关键一步：版本号只认「包里真实的那份」。
+      # 从 zip 里读 AssemblyVersion，再回写 Plugin/NameplateSync.json 和
+      # docs/pluginmaster.json 的 NameplateSync 条目 —— 清单永远不会跑在包前面。
+      - name: Sync manifest versions from the built package
         shell: pwsh
         run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $zipPath = (Resolve-Path "NameplateSync.zip").Path
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entry = $archive.Entries | Where-Object { $_.FullName -match '(^|/)NameplateSync\.json$' } | Select-Object -First 1
+            if (-not $entry) { throw "zip 里没有 NameplateSync.json" }
+            $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+            try { $inner = $sr.ReadToEnd() | ConvertFrom-Json } finally { $sr.Close() }
+          } finally { $archive.Dispose() }
+
+          $ver = $inner.AssemblyVersion
+          if (-not $ver) { throw "包内清单没有 AssemblyVersion" }
+          Write-Host "package version = $ver"
+
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          function Set-VersionInFile($path, $internalName, $version) {
+            $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+            if ($internalName) {
+              $pattern = '(?s)\{[^{}]*"InternalName"\s*:\s*"' + [regex]::Escape($internalName) + '"[^{}]*\}'
+              $m = [regex]::Match($text, $pattern)
+              if (-not $m.Success) { throw "$path 里找不到 InternalName=$internalName" }
+              $seg = [regex]::Replace($m.Value, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$version`"")
+              $seg = [regex]::Replace($seg, '"TestingAssemblyVersion":\s*"[^"]*"', "`"TestingAssemblyVersion`": `"$version`"")
+              $seg = [regex]::Replace($seg, '"LastUpdate":\s*\d+', '"LastUpdate": ' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+              $text = $text.Substring(0, $m.Index) + $seg + $text.Substring($m.Index + $m.Length)
+            } else {
+              $text = [regex]::Replace($text, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$version`"")
+            }
+            [System.IO.File]::WriteAllText($path, $text, $utf8)
+          }
+
+          Set-VersionInFile "Plugin/NameplateSync.json" $null $ver
+          Set-VersionInFile "docs/pluginmaster.json" "NameplateSync" $ver
+
+          # 自检：清单版本必须等于包内版本
+          $master = [System.IO.File]::ReadAllText("docs/pluginmaster.json", [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+          $declared = ($master | Where-Object { $_.InternalName -eq 'NameplateSync' }).AssemblyVersion
+          if ($declared -ne $ver) { throw "同步失败：pluginmaster=$declared / package=$ver" }
+          Write-Host "pluginmaster synced to $declared"
+          "NAMEPLATE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish to docs (GitHub Pages) and push
+        shell: pwsh
+        run: |
+          Copy-Item "NameplateSync.zip" "docs/NameplateSync.zip" -Force
+
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/NameplateSync.zip
-          git diff --cached --quiet; if ($LASTEXITCODE -ne 0) {
-            git commit -m "Update docs/NameplateSync.zip"
-            git push origin HEAD:main
+          git add docs/NameplateSync.zip docs/pluginmaster.json Plugin/NameplateSync.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore: publish NameplateSync $env:NAMEPLATE_VERSION artifacts"
+            # 用户可能刚好也推了东西，先 rebase 再重试
+            for ($i = 1; $i -le 5; $i++) {
+              git pull --rebase origin main
+              git push origin HEAD:main
+              if ($LASTEXITCODE -eq 0) { break }
+              Start-Sleep -Seconds 5
+            }
+          } else {
+            Write-Host "docs already up to date, nothing to commit"
           }
 
       - name: Publish Release

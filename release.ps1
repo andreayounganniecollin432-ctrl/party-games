@@ -1,4 +1,4 @@
-﻿<#
+<#
     一键发版：改版本号 → 编译 → 打包 → 提交 → 推送。
 
     以前这个脚本只复制 PartyGames.dll / Protocol / deps.json，
@@ -37,6 +37,24 @@ function Read-Text($path) {
     [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
 }
 
+# pluginmaster 里是「数组 + 多个插件」。以前的写法用 [regex]::Replace 全量替换，
+# 会把 party-games 里所有插件的版本号一起改成 PartyGames 的版本 ——
+# 于是 NameplateSync 的清单被写成 0.6.x，而它的 zip 还是 1.0.0.x，
+# 玩家那边就报 "Distributed plugin version does not match repo version"。
+# 这里只改 InternalName 命中的那一个对象块。
+function Set-ManifestVersion($path, $internalName, $version) {
+    $text = Read-Text $path
+    $pattern = '(?s)\{[^{}]*"InternalName"\s*:\s*"' + [regex]::Escape($internalName) + '"[^{}]*\}'
+    $m = [regex]::Match($text, $pattern)
+    if (-not $m.Success) { throw "pluginmaster 里找不到 InternalName=$internalName 的条目" }
+    $seg = $m.Value
+    $seg = [regex]::Replace($seg, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$version`"")
+    $seg = [regex]::Replace($seg, '"TestingAssemblyVersion":\s*"[^"]*"', "`"TestingAssemblyVersion`": `"$version`"")
+    $seg = [regex]::Replace($seg, '"LastUpdate":\s*\d+', '"LastUpdate": ' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    Write-Text $path ($text.Substring(0, $m.Index) + $seg + $text.Substring($m.Index + $m.Length))
+    Write-Host "      pluginmaster: $internalName -> $version"
+}
+
 # ---------------------------------------------------------------- 1. 版本号
 
 Write-Host "[1/6] 版本号 -> $Version"
@@ -55,10 +73,7 @@ if (Test-Path $manifest) {
 }
 
 $master = Join-Path $docs 'pluginmaster.json'
-$text = Read-Text $master
-$text = [regex]::Replace($text, '"AssemblyVersion": "[^"]+"', "`"AssemblyVersion`": `"$Version`"")
-$text = [regex]::Replace($text, '"TestingAssemblyVersion": "[^"]+"', "`"TestingAssemblyVersion`": `"$Version`"")
-Write-Text $master $text
+Set-ManifestVersion $master 'PartyGames' $Version
 
 # ---------------------------------------------------------------- 2. 编译
 
@@ -187,3 +202,19 @@ try {
 }
 
 Write-Host "完成：v$Version"
+
+# ---------------------------------------------------------------- 7. 自检
+
+$verify = Join-Path $root 'verify-release.ps1'
+if (Test-Path $verify) {
+    Write-Host ""
+    Write-Host "[7/7] 自检：pluginmaster 版本 vs 各 zip 内清单版本"
+    try {
+        & $verify -Local
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "自检没通过：上面列出的插件版本不一致，玩家点更新会报 'Distributed plugin version does not match repo version'。" -ForegroundColor Red
+        }
+    } catch {
+        Write-Host "自检没跑起来：$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}

@@ -12,6 +12,9 @@ namespace NameplateSync.Services;
 
 public class NameplateService : IDisposable
 {
+    /// <summary>AddonNamePlate 里固定的名牌对象槽位数。</summary>
+    private const int NumNamePlateObjects = 100;
+
     private readonly INamePlateGui namePlateGui;
     private readonly IObjectTable objectTable;
     private readonly IClientState clientState;
@@ -170,15 +173,18 @@ public class NameplateService : IDisposable
 
         float scale = addon->Scale;
         var infoSpan = rapture->NamePlateInfoEntries;
-        var npSpan = addon->NamePlateObjectArray;
-        int count = Math.Min(infoSpan.Length, npSpan.Length);
+        // NamePlateObjectArray 是 NamePlateObject*（固定 100 个槽位），不是 span，
+        // 所以这里不能取 .Length；用槽位数上限跟信息条数取小。
+        var npArray = addon->NamePlateObjectArray;
+        if (npArray == null) return false;
+        int count = Math.Min(infoSpan.Length, NumNamePlateObjects);
 
         for (int i = 0; i < count; i++)
         {
             if (infoSpan[i].ObjectId.ObjectId != entityId)
                 continue;
 
-            var npObj = npSpan[i];
+            var npObj = npArray[i];
             var root = npObj.RootComponentNode;
             if (root == null || !root->AtkResNode.IsVisible())
                 return false;
