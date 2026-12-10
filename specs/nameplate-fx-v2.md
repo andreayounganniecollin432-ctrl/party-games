@@ -10,7 +10,8 @@
 ## 0. 一句话目标
 
 把现在的「两色渐变 / 彩虹」升级成 **色带（palette）+ 动画时钟** 驱动的字体特效系统：
-8 种字体特效、实时预览、色盘自定义颜色、9 种粒子，**并修掉流光播放中的可见中断**。
+**10 种字体特效**（见 §6.4，与枚举一一对应）、实时预览、色盘自定义颜色、**9 种粒子**（见 §8.1），
+**并修掉流光播放中的可见中断**。
 
 ---
 
@@ -401,6 +402,12 @@ public void Migrate()
 
     if (string.IsNullOrEmpty(PaletteId))
         PaletteId = FlowMode == 2 ? "pride" : null;   // null = 用 Start/End 两色生成
+
+    // 粒子：旧逻辑是 `EnableFancyFx && FlowMode > 0` 才画星光，等价迁移成 Sparkle。
+    // 迁移后 `EnableFancyFx` 字段保留但**不再被读取**，唯一开关是 ParticleKindId。
+    ParticleKindId = (EnableFancyFx && FlowMode > 0)
+        ? (int)ParticleKind.Sparkle
+        : (int)ParticleKind.None;
 }
 ```
 
@@ -736,7 +743,7 @@ var stops = p.CustomPaletteHexes?
 
 缺陷修复：
 
-- [ ] **连续观察 10 分钟，流光无跳格、无中断**（根因 A 的验收）
+- [ ] **连续观察 30 分钟，流光无跳格、无中断**（根因 A 的验收；与 §3.5 保持一致）
 - [ ] 观察不到速度归零的「顿点」（根因 B）
 - [ ] 2 字短名字也有明显流动（根因 C）
 - [ ] 转动视角时相邻名牌流动同步（根因 D）
