@@ -94,6 +94,17 @@ public class ConfigWindow : Window
                 var speed = p.FlowSpeed;
                 if (ImGui.SliderFloat("流光速度", ref speed, 0.2f, 3.0f, "%.1fx"))
                     p.FlowSpeed = speed;
+
+                var fancyFx = p.EnableFancyFx;
+                if (ImGui.Checkbox("开启华丽光晕 + 扫光 + 星光粒子特效", ref fancyFx))
+                    p.EnableFancyFx = fancyFx;
+
+                if (p.EnableFancyFx)
+                {
+                    var cnt = p.SparkleCount;
+                    if (ImGui.SliderInt("星光粒子数量", ref cnt, 4, 24))
+                        p.SparkleCount = cnt;
+                }
             }
 
             ImGui.TextUnformatted("一键配色预设:");

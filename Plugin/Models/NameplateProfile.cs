@@ -43,6 +43,16 @@ public class NameplateProfile
     public float FlowSpeed { get; set; } = 1.0f;
 
     /// <summary>
+    /// 是否启用华丽光晕与星光粒子特效
+    /// </summary>
+    public bool EnableFancyFx { get; set; } = true;
+
+    /// <summary>
+    /// 特效粒子数量（6 ~ 24）
+    /// </summary>
+    public int SparkleCount { get; set; } = 12;
+
+    /// <summary>
     /// 起始颜色 / 纯色 (Hex, 如 #FF9EBB)
     /// </summary>
     public string StartColorHex { get; set; } = "#FF9EBB";
