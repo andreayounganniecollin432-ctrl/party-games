@@ -1,8 +1,11 @@
-name: Build and Release Dalamud Plugin
+name: Build and Release NameplateSync
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
+    paths:
+      - 'Plugin/**'
+      - '.github/workflows/nameplatesync-release.yml'
   workflow_dispatch:
 
 permissions:
@@ -15,24 +18,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8
+      - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            9.0.x
+            10.0.x
 
       - name: Build Plugin
         run: dotnet build Plugin/NameplateSync.csproj -c Release
 
-      - name: Package latest.zip
+      - name: Package NameplateSync.zip
         shell: pwsh
         run: |
           $out = "Plugin/bin/Release/NameplateSync"
-          Compress-Archive -Path "$out/*" -DestinationPath "latest.zip" -Force
+          if (-not (Test-Path $out)) { $out = "Plugin/bin/Release" }
+          Compress-Archive -Path "$out/*" -DestinationPath "NameplateSync.zip" -Force
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
+          tag_name: nameplatesync-latest
           name: NameplateSync Latest
-          files: latest.zip
+          files: NameplateSync.zip
           make_latest: true

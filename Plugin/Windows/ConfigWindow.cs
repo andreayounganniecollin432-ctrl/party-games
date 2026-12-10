@@ -3,7 +3,7 @@ using System.IO;
 using System.Numerics;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
-using ImGuiNET;
+using Dalamud.Bindings.ImGui;
 using NameplateSync.Models;
 using NameplateSync.Services;
 
@@ -135,7 +135,7 @@ public class ConfigWindow : Window
                 if (tex != null)
                 {
                     ImGui.SameLine();
-                    ImGui.Image(tex.ImGuiHandle, new Vector2(28, 28));
+                    ImGui.Image(tex.Handle, new Vector2(28, 28));
                 }
 
                 // 自定义 PNG 导入

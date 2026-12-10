@@ -4,7 +4,7 @@ using System.Numerics;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.Gui.NamePlate;
 using Dalamud.Plugin.Services;
-using ImGuiNET;
+using Dalamud.Bindings.ImGui;
 using NameplateSync.Models;
 
 namespace NameplateSync.Services;
@@ -132,13 +132,13 @@ public class NameplateService : IDisposable
             if (profile.StickerPos is StickerPosition.Left or StickerPosition.Both)
             {
                 var min = new Vector2(screenPos.X - approxHalfWidth - size - profile.StickerOffsetX, cy - size * 0.5f);
-                drawList.AddImage(tex.ImGuiHandle, min, min + new Vector2(size, size));
+                drawList.AddImage(tex.Handle, min, min + new Vector2(size, size));
             }
 
             if (profile.StickerPos is StickerPosition.Right or StickerPosition.Both)
             {
                 var min = new Vector2(screenPos.X + approxHalfWidth + profile.StickerOffsetX, cy - size * 0.5f);
-                drawList.AddImage(tex.ImGuiHandle, min, min + new Vector2(size, size));
+                drawList.AddImage(tex.Handle, min, min + new Vector2(size, size));
             }
         }
     }

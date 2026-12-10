@@ -11,7 +11,7 @@
     "sticker",
     "ui"
   ],
-  "DalamudApiLevel": 11,
+  "DalamudApiLevel": 15,
   "LoadRequiredState": 0,
   "LoadSync": false,
   "CanUnloadAsync": false,

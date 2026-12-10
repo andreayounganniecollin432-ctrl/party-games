@@ -17,5 +17,24 @@
     "DownloadLinkUpdate": "https://Andreayounganniecollin432-ctrl.github.io/party-games/PartyGames.zip",
     "DownloadLinkTesting": "https://Andreayounganniecollin432-ctrl.github.io/party-games/PartyGames.zip",
     "LastUpdate": 0
+  },
+  {
+    "Author": "Coral",
+    "Name": "NameplateSync",
+    "Punchline": "玩家 ID 个性化与猫肉垫贴纸同步插件。",
+    "Description": "支持自定义显示名称、纯色/渐变色/描边色、ID 旁贴纸元素（内置猫肉垫等，支持自定义 PNG），并通过独立服务端实时同步。",
+    "InternalName": "NameplateSync",
+    "AssemblyVersion": "1.0.0.0",
+    "TestingAssemblyVersion": "1.0.0.0",
+    "RepoUrl": "https://github.com/Andreayounganniecollin432-ctrl/party-games",
+    "ApplicableVersion": "any",
+    "Tags": ["nameplate", "sync", "sticker", "ui"],
+    "DalamudApiLevel": 15,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "DownloadLinkInstall": "https://github.com/andreayounganniecollin432-ctrl/party-games/releases/latest/download/NameplateSync.zip",
+    "DownloadLinkUpdate": "https://github.com/andreayounganniecollin432-ctrl/party-games/releases/latest/download/NameplateSync.zip",
+    "DownloadLinkTesting": "https://github.com/andreayounganniecollin432-ctrl/party-games/releases/latest/download/NameplateSync.zip",
+    "LastUpdate": 1733840000
   }
 ]
