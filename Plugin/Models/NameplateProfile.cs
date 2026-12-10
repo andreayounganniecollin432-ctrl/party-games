@@ -1,0 +1,89 @@
+using System;
+using System.Numerics;
+
+namespace NameplateSync.Models;
+
+public enum StickerPosition
+{
+    Left = 0,
+    Right = 1,
+    Both = 2,
+}
+
+public class NameplateProfile
+{
+    /// <summary>
+    /// 唯一玩家键，格式：角色名@服务器名
+    /// </summary>
+    public string PlayerKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 是否启用个性化
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// 自定义显示名称（留空则沿用原角色名）
+    /// </summary>
+    public string CustomName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 是否启用渐变色（关闭则使用 StartColor 纯色）
+    /// </summary>
+    public bool UseGradient { get; set; } = true;
+
+    /// <summary>
+    /// 起始颜色 / 纯色 (Hex, 如 #FF9EBB)
+    /// </summary>
+    public string StartColorHex { get; set; } = "#FF9EBB";
+
+    /// <summary>
+    /// 渐变结束颜色 (Hex, 如 #9ED8FF)
+    /// </summary>
+    public string EndColorHex { get; set; } = "#9ED8FF";
+
+    /// <summary>
+    /// 描边/发光颜色 (Hex, 如 #3A1C2E)
+    /// </summary>
+    public string GlowColorHex { get; set; } = "#3A1C2E";
+
+    /// <summary>
+    /// 是否启用贴纸
+    /// </summary>
+    public bool EnableSticker { get; set; } = true;
+
+    /// <summary>
+    /// 内置贴纸 ID（例如 "cat_paw", "star", "heart", "crown"，或 "custom"）
+    /// </summary>
+    public string StickerId { get; set; } = "cat_paw";
+
+    /// <summary>
+    /// 自定义 PNG 贴纸的 Base64 数据（仅当 StickerId == "custom" 时有效，建议 <= 32KB）
+    /// </summary>
+    public string? CustomStickerBase64 { get; set; }
+
+    /// <summary>
+    /// 贴纸相对名牌的位置
+    /// </summary>
+    public StickerPosition StickerPos { get; set; } = StickerPosition.Left;
+
+    /// <summary>
+    /// 贴纸显示尺寸（像素）
+    /// </summary>
+    public float StickerSize { get; set; } = 24f;
+
+    /// <summary>
+    /// 贴纸垂直偏移（像素，微调对齐名牌高度）
+    /// </summary>
+    public float StickerOffsetY { get; set; } = -18f;
+
+    /// <summary>
+    /// 贴纸水平偏移（像素）
+    /// </summary>
+    public float StickerOffsetX { get; set; } = 6f;
+
+    /// <summary>
+    /// 更新时间戳（UTC 秒）
+    /// </summary>
+    public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+}

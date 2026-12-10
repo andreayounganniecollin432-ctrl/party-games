@@ -1,0 +1,117 @@
+using System;
+using System.IO;
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using NameplateSync.Services;
+using NameplateSync.Windows;
+
+namespace NameplateSync;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    private const string CommandName = "/npsync";
+
+    private readonly IDalamudPluginInterface pluginInterface;
+    private readonly ICommandManager commandManager;
+    private readonly IClientState clientState;
+
+    private readonly Configuration config;
+    private readonly WindowSystem windowSystem = new("NameplateSync");
+    private readonly ColorHelper colorHelper;
+    private readonly StickerManager stickerManager;
+    private readonly SyncClient syncClient;
+    private readonly NameplateService nameplateService;
+    private readonly ConfigWindow configWindow;
+
+    public Plugin(
+        IDalamudPluginInterface pluginInterface,
+        ICommandManager commandManager,
+        IDataManager dataManager,
+        ITextureProvider textureProvider,
+        INamePlateGui namePlateGui,
+        IObjectTable objectTable,
+        IClientState clientState,
+        IGameGui gameGui,
+        IPluginLog log)
+    {
+        this.pluginInterface = pluginInterface;
+        this.commandManager = commandManager;
+        this.clientState = clientState;
+
+        config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+
+        var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
+        colorHelper = new ColorHelper(dataManager);
+        stickerManager = new StickerManager(textureProvider, log, assemblyDir);
+        syncClient = new SyncClient(config, log);
+        nameplateService = new NameplateService(
+            namePlateGui, objectTable, clientState, gameGui,
+            colorHelper, stickerManager, syncClient, config);
+
+        configWindow = new ConfigWindow(this, config, syncClient, stickerManager, clientState);
+        windowSystem.AddWindow(configWindow);
+
+        commandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
+        {
+            HelpMessage = "打开 NameplateSync 玩家 ID 个性化与贴纸同步设置窗口"
+        });
+
+        pluginInterface.UiBuilder.Draw += OnDraw;
+        pluginInterface.UiBuilder.OpenConfigUi += OpenConfigUi;
+        pluginInterface.UiBuilder.OpenMainUi += OpenConfigUi;
+        clientState.Login += OnLogin;
+
+        if (clientState.IsLoggedIn && clientState.LocalPlayer != null)
+        {
+            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(clientState.LocalPlayer);
+        }
+
+        syncClient.Start();
+    }
+
+    private void OnLogin()
+    {
+        if (clientState.LocalPlayer != null)
+        {
+            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(clientState.LocalPlayer);
+            _ = syncClient.PublishProfileAsync(config.MyProfile);
+        }
+    }
+
+    private void OnCommand(string command, string args)
+    {
+        configWindow.IsOpen = !configWindow.IsOpen;
+    }
+
+    private void OpenConfigUi()
+    {
+        configWindow.IsOpen = true;
+    }
+
+    private void OnDraw()
+    {
+        windowSystem.Draw();
+        nameplateService.DrawStickersOverlay();
+    }
+
+    public void SaveConfig()
+    {
+        pluginInterface.SavePluginConfig(config);
+    }
+
+    public void Dispose()
+    {
+        clientState.Login -= OnLogin;
+        pluginInterface.UiBuilder.Draw -= OnDraw;
+        pluginInterface.UiBuilder.OpenConfigUi -= OpenConfigUi;
+        pluginInterface.UiBuilder.OpenMainUi -= OpenConfigUi;
+        commandManager.RemoveHandler(CommandName);
+
+        windowSystem.RemoveAllWindows();
+        nameplateService.Dispose();
+        syncClient.Dispose();
+        stickerManager.Dispose();
+    }
+}

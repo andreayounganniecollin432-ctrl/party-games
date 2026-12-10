@@ -1,0 +1,19 @@
+{
+  "Author": "Coral",
+  "Name": "NameplateSync",
+  "InternalName": "NameplateSync",
+  "AssemblyVersion": "1.0.0.0",
+  "Description": "玩家 ID 个性化与贴纸同步插件：支持自定义显示名、颜色/渐变色、猫肉垫等贴纸元素，并通过独立服务端与其他安装本插件的玩家实时同步。",
+  "ApplicableVersion": "any",
+  "Tags": [
+    "nameplate",
+    "sync",
+    "sticker",
+    "ui"
+  ],
+  "DalamudApiLevel": 11,
+  "LoadRequiredState": 0,
+  "LoadSync": false,
+  "CanUnloadAsync": false,
+  "LoadPriority": 0
+}
