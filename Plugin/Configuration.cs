@@ -8,17 +8,18 @@ namespace NameplateSync;
 public class Configuration : IPluginConfiguration
 {
     /// <summary>
-    /// 当前默认同步服务器（Cloudflare Workers 版，HTTPS/WSS 自带 TLS）。
+    /// 默认同步服务器。走国内服务器：workers.dev 在无代理的国内网络下不可达，
+    /// 尝试过 Cloudflare Workers（见 server-worker/），但普通玩家连不上，已回滚。
     /// </summary>
-    public const string DefaultServerUrl = "wss://nameplatesync.sepia-storm.workers.dev/ws";
+    public const string DefaultServerUrl = "ws://111.230.152.180:5088/ws";
 
     /// <summary>
-    /// 1.0.0.x 时期的默认地址（明文 ws://）。
-    /// 老玩家本地配置里存的就是这个，升级后自动迁移到新地址，不用手动改。
+    /// 1.0.2.0 误设为默认的那个 Cloudflare Workers 地址。
+    /// 升级到 1.0.2.1 时会把「正好等于它」的配置迁回 <see cref="DefaultServerUrl"/>。
     /// </summary>
-    public const string LegacyServerUrl = "ws://111.230.152.180:5088/ws";
+    public const string WorkersServerUrl = "wss://nameplatesync.sepia-storm.workers.dev/ws";
 
-    public int Version { get; set; } = 2;
+    public int Version { get; set; } = 3;
 
     /// <summary>
     /// 同步服务器 WebSocket 地址（例如 wss://your-domain.com/ws）
@@ -47,17 +48,20 @@ public class Configuration : IPluginConfiguration
     {
         var changed = false;
 
-        // 明文地址 -> WSS。只迁移「正好是旧默认值」的情况，
-        // 玩家自己填过的地址不动。
-        if (string.Equals(ServerUrl, LegacyServerUrl, StringComparison.OrdinalIgnoreCase))
+        // v3：1.0.2.0 把默认值改成了 Cloudflare Workers。
+        // workers.dev 在国内无代理网络下解析不了，普通玩家连不上，
+        // 所以把「正好是这个地址」的配置迁回国内服务器。
+        // 只迁一次：之后再手动改成别的地址不会被覆盖。
+        if (Version < 3 &&
+            string.Equals(ServerUrl, WorkersServerUrl, StringComparison.OrdinalIgnoreCase))
         {
             ServerUrl = DefaultServerUrl;
             changed = true;
         }
 
-        if (Version < 2)
+        if (Version < 3)
         {
-            Version = 2;
+            Version = 3;
             changed = true;
         }
 
