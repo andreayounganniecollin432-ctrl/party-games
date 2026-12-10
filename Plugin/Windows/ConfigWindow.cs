@@ -165,11 +165,11 @@ public class ConfigWindow : Window
                     p.StickerSize = size;
 
                 var offX = p.StickerOffsetX;
-                if (ImGui.SliderFloat("水平间距 (px)", ref offX, -10f, 30f, "%.0f"))
+                if (ImGui.SliderFloat("水平间距 (px)", ref offX, -60f, 60f, "%.0f"))
                     p.StickerOffsetX = offX;
 
                 var offY = p.StickerOffsetY;
-                if (ImGui.SliderFloat("垂直微调 (px)", ref offY, -60f, 30f, "%.0f"))
+                if (ImGui.SliderFloat("垂直微调 (px)", ref offY, -120f, 120f, "%.0f"))
                     p.StickerOffsetY = offY;
             }
         }

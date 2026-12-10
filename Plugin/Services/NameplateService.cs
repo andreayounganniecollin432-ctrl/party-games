@@ -117,7 +117,7 @@ public class NameplateService : IDisposable
                 continue;
 
             // 角色头顶世界坐标（配合 OffsetY 微调对齐名牌）
-            var headWorldPos = pc.Position + new Vector3(0f, 1.95f, 0f);
+            var headWorldPos = pc.Position + new Vector3(0f, 1.55f, 0f);
             if (!gameGui.WorldToScreen(headWorldPos, out var screenPos))
                 continue;
 
