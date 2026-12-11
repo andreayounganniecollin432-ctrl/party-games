@@ -75,6 +75,14 @@ public class ConfigWindow : Window
             plugin.SaveConfig();
         }
 
+        var hideFc = config.HideFreeCompanyTag;
+        if (ImGui.Checkbox("隐藏部队名称", ref hideFc))
+        {
+            config.HideFreeCompanyTag = hideFc;
+            plugin.SaveConfig();
+            plugin.RequestNamePlateRedraw();
+        }
+
         // 2. 自定义显示名与颜色
         if (ImGui.CollapsingHeader("名称与颜色设置", ImGuiTreeNodeFlags.DefaultOpen))
         {

@@ -81,6 +81,10 @@ public class NameplateService : IDisposable
             if (handler.NamePlateKind != NamePlateKind.PlayerCharacter)
                 continue;
 
+            // 隐藏部队简称（对所有玩家生效，含自己）
+            if (config.HideFreeCompanyTag)
+                handler.FreeCompanyTag = SeString.Empty;
+
             var pc = handler.PlayerCharacter;
             if (pc == null)
                 continue;

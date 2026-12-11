@@ -127,6 +127,9 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.SavePluginConfig(config);
     }
 
+    /// <summary>强制刷新一次名牌，让设置改动立即生效（否则静止时可能等到下次更新才看到）。</summary>
+    public void RequestNamePlateRedraw() => namePlateGui.RequestRedraw();
+
     public void RequestNameplateRedraw()
     {
         namePlateGui.RequestRedraw();

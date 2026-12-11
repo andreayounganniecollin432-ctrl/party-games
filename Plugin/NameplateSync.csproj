@@ -2,7 +2,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <Authors>Coral</Authors>
-    <Version>1.0.2.6</Version>
+    <Version>1.0.2.7</Version>
     <AssemblyName>NameplateSync</AssemblyName>
     <RootNamespace>NameplateSync</RootNamespace>
     <Description>玩家 ID 个性化与贴纸同步插件（支持自定义名称、渐变色、猫肉垫等贴纸及多端同步）</Description>

@@ -40,6 +40,11 @@ public class Configuration : IPluginConfiguration
     public bool ShowOthers { get; set; } = true;
 
     /// <summary>
+    /// 隐藏所有玩家名牌上的部队简称（包含自己）
+    /// </summary>
+    public bool HideFreeCompanyTag { get; set; } = false;
+
+    /// <summary>
     /// 本地玩家自己的个性化配置
     /// </summary>
     public NameplateProfile MyProfile { get; set; } = new();
