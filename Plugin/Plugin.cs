@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Dalamud.Game.Command;
+using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -27,6 +28,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly SyncClient syncClient;
     private readonly NameplateService nameplateService;
     private readonly ConfigWindow configWindow;
+    private readonly IFontHandle? italicPlateFontHandle;
 
     private long lastRedrawMs = -16;
 
@@ -55,11 +57,12 @@ public sealed class Plugin : IDalamudPlugin
             pluginInterface.SavePluginConfig(config);
 
         var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
+        italicPlateFontHandle = TryCreateItalicPlateFontHandle(pluginInterface, log);
         stickerManager = new StickerManager(textureProvider, log, assemblyDir);
         syncClient = new SyncClient(config, log);
         nameplateService = new NameplateService(
             namePlateGui, objectTable, clientState, gameGui,
-            stickerManager, syncClient, config);
+            stickerManager, syncClient, config, italicPlateFontHandle);
 
         configWindow = new ConfigWindow(this, config, syncClient, stickerManager, objectTable);
         windowSystem.AddWindow(configWindow);
@@ -124,6 +127,45 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.SavePluginConfig(config);
     }
 
+    public void RequestNameplateRedraw()
+    {
+        namePlateGui.RequestRedraw();
+    }
+
+    private static IFontHandle? TryCreateItalicPlateFontHandle(IDalamudPluginInterface pluginInterface, IPluginLog log)
+    {
+        const string italicFontPath = @"C:\Windows\Fonts\ariali.ttf";
+        if (!File.Exists(italicFontPath))
+        {
+            log.Information($"未找到系统斜体字体 {italicFontPath}，自定义铭牌将使用错位斜体兜底方案。");
+            return null;
+        }
+
+        try
+        {
+            return pluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
+            {
+                var fontCfg = new SafeFontConfig { SizePx = 22f };
+                var font = tk.AddFontFromFile(italicFontPath, in fontCfg);
+                try
+                {
+                    var mergeCfg = new SafeFontConfig { SizePx = 22f, MergeFont = font };
+                    tk.AttachExtraGlyphsForDalamudLanguage(in mergeCfg);
+                }
+                catch (Exception ex)
+                {
+                    log.Debug($"自定义铭牌字体合并附加语言字形失败: {ex.Message}");
+                }
+                tk.Font = font;
+            }));
+        }
+        catch (Exception ex)
+        {
+            log.Warning($"注册自定义铭牌斜体字体失败，将回退至默认字体方案: {ex.Message}");
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         clientState.Login -= OnLogin;
@@ -136,5 +178,6 @@ public sealed class Plugin : IDalamudPlugin
         nameplateService.Dispose();
         syncClient.Dispose();
         stickerManager.Dispose();
+        italicPlateFontHandle?.Dispose();
     }
 }

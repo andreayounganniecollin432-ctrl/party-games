@@ -24,6 +24,10 @@ public class ConfigWindow : Window
     private string lastFingerprint = string.Empty;
     private DateTime lastAutoSyncUtc = DateTime.MinValue;
 
+    // 自定义铭牌仅本地保存，节流 0.5 秒写入磁盘
+    private bool customPlateDirty;
+    private DateTime lastCustomPlateSaveUtc = DateTime.MinValue;
+
     public ConfigWindow(
         Plugin plugin,
         Configuration config,
@@ -83,7 +87,13 @@ public class ConfigWindow : Window
             EffectPanel.Draw(p);
         }
 
-        // 3. 贴纸元素设置（猫肉垫等）
+        // 3. 自定义铭牌（仅自己可见，不同步）
+        if (ImGui.CollapsingHeader("自定义铭牌"))
+        {
+            DrawCustomPlateSection();
+        }
+
+        // 4. 贴纸元素设置（猫肉垫等）
         if (ImGui.CollapsingHeader("ID 旁贴纸元素（猫肉垫等）", ImGuiTreeNodeFlags.DefaultOpen))
         {
             var enableSticker = p.EnableSticker;
@@ -161,7 +171,7 @@ public class ConfigWindow : Window
             }
         }
 
-        // 4. 同步服务器设置
+        // 5. 同步服务器设置
         if (ImGui.CollapsingHeader("同步服务器设置"))
         {
             var enableSync = config.EnableSync;
@@ -235,8 +245,87 @@ public class ConfigWindow : Window
 
     public override void OnClose()
     {
+        FlushCustomPlateSave(force: true);
         AutoSyncIfChanged(force: true);
         base.OnClose();
+    }
+
+    private void DrawCustomPlateSection()
+    {
+        ImGui.PushID("CustomPlate");
+        ImGui.TextDisabled("只影响你自己，其他人看到的是原版名牌");
+
+        var enablePlate = config.EnableCustomPlate;
+        if (ImGui.Checkbox("启用自定义铭牌", ref enablePlate))
+        {
+            config.EnableCustomPlate = enablePlate;
+            customPlateDirty = false;
+            lastCustomPlateSaveUtc = DateTime.UtcNow;
+            plugin.SaveConfig();
+            plugin.RequestNameplateRedraw();
+        }
+
+        var startCol = ColorHelper.HexToVector3(
+            string.IsNullOrWhiteSpace(config.PlateStartHex) ? "#D63BFF" : config.PlateStartHex);
+        if (ImGui.ColorEdit3("起点色", ref startCol))
+        {
+            config.PlateStartHex = ColorHelper.Vector3ToHex(startCol);
+            customPlateDirty = true;
+        }
+
+        var endCol = ColorHelper.HexToVector3(
+            string.IsNullOrWhiteSpace(config.PlateEndHex) ? "#7B2CBF" : config.PlateEndHex);
+        if (ImGui.ColorEdit3("终点色", ref endCol))
+        {
+            config.PlateEndHex = ColorHelper.Vector3ToHex(endCol);
+            customPlateDirty = true;
+        }
+
+        var glowCol = ColorHelper.HexToVector3(
+            string.IsNullOrWhiteSpace(config.PlateGlowHex) ? "#FF6AF0" : config.PlateGlowHex);
+        if (ImGui.ColorEdit3("发光色", ref glowCol))
+        {
+            config.PlateGlowHex = ColorHelper.Vector3ToHex(glowCol);
+            customPlateDirty = true;
+        }
+
+        var plateScale = config.PlateScale;
+        if (ImGui.SliderFloat("铭牌缩放", ref plateScale, 0.6f, 1.6f, "%.2fx"))
+        {
+            config.PlateScale = plateScale;
+            customPlateDirty = true;
+        }
+
+        var offsetX = config.PlateOffsetX;
+        if (ImGui.SliderFloat("X 偏移 (px)", ref offsetX, -200f, 200f, "%.0f"))
+        {
+            config.PlateOffsetX = offsetX;
+            customPlateDirty = true;
+        }
+
+        var offsetY = config.PlateOffsetY;
+        if (ImGui.SliderFloat("Y 偏移 (px)", ref offsetY, -200f, 200f, "%.0f"))
+        {
+            config.PlateOffsetY = offsetY;
+            customPlateDirty = true;
+        }
+
+        FlushCustomPlateSave(force: false);
+        ImGui.PopID();
+    }
+
+    private void FlushCustomPlateSave(bool force)
+    {
+        if (!customPlateDirty)
+            return;
+
+        var now = DateTime.UtcNow;
+        if (!force && (now - lastCustomPlateSaveUtc).TotalMilliseconds < 500)
+            return;
+
+        customPlateDirty = false;
+        lastCustomPlateSaveUtc = now;
+        plugin.SaveConfig();
     }
 
     private void TryImportCustomPng()
