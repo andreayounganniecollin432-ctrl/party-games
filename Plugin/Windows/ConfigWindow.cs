@@ -202,7 +202,9 @@ public class ConfigWindow : Window
         var p = config.MyProfile;
         var fp = string.Join('|',
             p.Enabled, p.CustomName, p.UseGradient, p.FlowMode, p.FlowSpeed,
-            p.EffectId, p.PaletteId ?? string.Empty, p.ParticleKindId,
+            p.EffectId, p.PaletteId ?? string.Empty,
+            p.CustomPaletteHexes is { Length: > 0 } ? string.Join(',', p.CustomPaletteHexes) : string.Empty,
+            p.ParticleKindId,
             p.ParticleScale, p.ParticleFollowPalette, p.EdgeStrength,
             p.EnableFancyFx, p.SparkleCount,
             p.StartColorHex, p.EndColorHex, p.GlowColorHex,

@@ -46,6 +46,79 @@ public static class EffectPanel
         "光晕",
     ];
 
+    private static readonly string[] PresetLabels = BuildPresetLabels();
+
+    private static string[] BuildPresetLabels()
+    {
+        var variants = PalettePresets.AllVariants;
+        var labels = new string[variants.Count + 1];
+        labels[0] = "无预设（双色渐变）";
+        for (int i = 0; i < variants.Count; i++)
+            labels[i + 1] = variants[i].DisplayName;
+        return labels;
+    }
+
+    /// <summary>
+    /// 计算当前配置在「配色预设」下拉框中的索引（0 表示无预设，1..N 对应 AllVariants）。
+    /// </summary>
+    public static int GetPresetComboIndex(NameplateProfile p)
+    {
+        var variants = PalettePresets.AllVariants;
+        var paletteId = p.PaletteId?.Trim();
+        for (int i = 0; i < variants.Count; i++)
+        {
+            if (string.Equals(variants[i].BaseId, paletteId, StringComparison.OrdinalIgnoreCase)
+                && (int)variants[i].DefaultEffect == p.EffectId)
+            {
+                return i + 1;
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// 应用「配色预设」下拉框选择；索引 0 为关闭预设，索引 > 0 写入预设与默认特效并清除自定义色盘。
+    /// </summary>
+    public static void ApplyPresetSelection(NameplateProfile p, int comboIndex)
+    {
+        if (comboIndex <= 0)
+        {
+            ClearPreset(p);
+            return;
+        }
+
+        var variants = PalettePresets.AllVariants;
+        if (comboIndex - 1 >= variants.Count)
+            return;
+
+        var chosen = variants[comboIndex - 1];
+        p.PaletteId = chosen.BaseId;
+        p.EffectId = (int)chosen.DefaultEffect;
+        p.CustomPaletteHexes = null;   // 用预设就清掉自定义
+    }
+
+    /// <summary>
+    /// 关闭预设与自定义色盘，回落到双色渐变（保留当前字体特效）。
+    /// </summary>
+    public static void ClearPreset(NameplateProfile p)
+    {
+        p.PaletteId = null;
+        p.CustomPaletteHexes = null;   // 彻底回到两色，保留当前 p.EffectId
+    }
+
+    /// <summary>
+    /// 切换到自定义色盘模式：清除预设绑定并写入起止两色的初始色节点。
+    /// </summary>
+    public static void EnableCustomPalette(NameplateProfile p)
+    {
+        p.PaletteId = null;
+        p.CustomPaletteHexes =
+        [
+            $"{p.StartColorHex}@0",
+            $"{p.EndColorHex}@100",
+        ];
+    }
+
     public static void Draw(NameplateProfile p)
     {
         if (p.EffectId < 0)
@@ -69,30 +142,20 @@ public static class EffectPanel
         // ---------------------------------------------------------- 预设
         if (PalettePresets.AllVariants.Count > 0)
         {
-            var variants = PalettePresets.AllVariants;
-            var labels = new List<string>(variants.Count);
-            foreach (var v in variants)
-                labels.Add(v.DisplayName);
+            int current = GetPresetComboIndex(p);
+            if (ImGui.Combo("配色预设", ref current, PresetLabels, PresetLabels.Length))
+                ApplyPresetSelection(p, current);
 
-            int current = -1;
-            for (int i = 0; i < variants.Count; i++)
+            if (!string.IsNullOrWhiteSpace(p.PaletteId))
             {
-                if (variants[i].BaseId == p.PaletteId && (int)variants[i].DefaultEffect == p.EffectId)
-                {
-                    current = i;
-                    break;
-                }
-            }
-
-            var labelsArr = labels.ToArray();
-            if (ImGui.Combo("配色预设", ref current, labelsArr, labelsArr.Length) && current >= 0)
-            {
-                var chosen = variants[current];
-                p.PaletteId = chosen.BaseId;
-                p.EffectId = (int)chosen.DefaultEffect;
-                p.CustomPaletteHexes = null;   // 用预设就清掉自定义
+                ImGui.SameLine();
+                if (ImGui.SmallButton("清除预设"))
+                    ClearPreset(p);
             }
         }
+
+        var resolved = PalettePresets.Resolve(p);
+        ImGui.TextDisabled($"当前色带：{resolved.Name}");
 
         // ---------------------------------------------------------- 色盘 / 色节点
         ImGui.Separator();
@@ -164,16 +227,12 @@ public static class EffectPanel
             ImGui.TextUnformatted("颜色");
             ImGui.SameLine();
             if (ImGui.Button("自定义色盘"))
-            {
-                p.CustomPaletteHexes =
-                [
-                    $"{p.StartColorHex}@0",
-                    $"{p.EndColorHex}@100",
-                ];
-            }
+                EnableCustomPalette(p);
 
             ImGui.SameLine();
-            ImGui.TextDisabled("（当前用预设或两色渐变）");
+            ImGui.TextDisabled(string.IsNullOrWhiteSpace(p.PaletteId)
+                ? "（当前用两色渐变）"
+                : "（当前用预设，清除预设后以下两色生效）");
 
             // 没开自定义时，仍然给两个颜色选择器，直接改两色
             var startCol = ColorHelper.HexToVector3(p.StartColorHex);
@@ -191,7 +250,7 @@ public static class EffectPanel
         ImGui.SameLine();
         if (ImGui.Button("改用两色模式"))
         {
-            p.CustomPaletteHexes = null;
+            ClearPreset(p);
             return;
         }
 
@@ -233,6 +292,7 @@ public static class EffectPanel
         ImGui.SameLine();
         if (ImGui.Button("彩虹色盘"))
         {
+            p.PaletteId = null;
             list.Clear();
             for (int i = 0; i < 7; i++)
             {
@@ -244,6 +304,7 @@ public static class EffectPanel
         ImGui.SameLine();
         if (ImGui.Button("保存为预设配色"))
         {
+            p.PaletteId = null;
             // 存进自定义字段即可，同步会自动带上
         }
 
