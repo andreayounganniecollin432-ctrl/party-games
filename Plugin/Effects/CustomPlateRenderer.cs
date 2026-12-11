@@ -18,7 +18,7 @@ public static class CustomPlateRenderer
     private const int LeftBevelStrips = 2;
     private const int BodyStrips = 8;
     private const int RightSlantStrips = 2;
-    private const float PlateBodyAlpha = 0.92f;
+    private const float PlateBodyAlpha = 0.98f;
     private const float BackingAlpha = 0.86f;
 
     private static readonly (float ExpandPx, float Alpha)[] GlowLayers =
@@ -55,7 +55,8 @@ public static class CustomPlateRenderer
         Vector2 anchorScreenPos,
         string displayName,
         Configuration config,
-        IFontHandle? italicFontHandle)
+        IFontHandle? italicFontHandle,
+        float nativeHalfWidth = 0f)
     {
         if (string.IsNullOrWhiteSpace(displayName)
             || !float.IsFinite(anchorScreenPos.X)
@@ -113,7 +114,7 @@ public static class CustomPlateRenderer
         }
 
         var (textSize, runeCount) = MeasureDisplayText(mode, textFont, fontSize, displayName);
-        var geom = ComputeGeometry(center, textSize, scale);
+        var geom = ComputeGeometry(center, textSize, scale, nativeHalfWidth);
 
         Span<Vector2> poly = stackalloc Vector2[5];
         float time = EffectClock.ElapsedMs / 1000f;
@@ -143,7 +144,7 @@ public static class CustomPlateRenderer
         DrawStyledText(drawList, mode, textFont, fontSize, scale, displayName, runeCount, textOrigin, shadowOffset, textCol, shadowCol);
     }
 
-    private static PlateGeometry ComputeGeometry(Vector2 center, Vector2 textSize, float scale)
+    private static PlateGeometry ComputeGeometry(Vector2 center, Vector2 textSize, float scale, float nativeHalfWidth = 0f)
     {
         float minContentW = 48f * scale;
         float padX = 14f * scale;
@@ -152,7 +153,7 @@ public static class CustomPlateRenderer
         float halfH = bodyH * 0.5f;
         float leftBevel = halfH * 0.85f;
         float rightSlant = halfH * 0.85f;
-        float contentW = MathF.Max(textSize.X, minContentW);
+        float contentW = MathF.Max(textSize.X, MathF.Max(minContentW, nativeHalfWidth * 2.1f));
 
         float xLeftShoulder = center.X - contentW * 0.5f - padX * 0.65f;
         float xLeftTip = xLeftShoulder - leftBevel;

@@ -87,13 +87,9 @@ public class NameplateService : IDisposable
 
             bool isLocal = objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId;
 
-            // 只有当自绘铭牌确实能画出来时才隐藏原生名字。
-            // 否则一旦锚点投影失败，玩家会「名字没了、牌也没画」两头落空。
-            if (isLocal && config.EnableCustomPlate && TryGetLocalPlateAnchor(pc, out _))
-            {
-                handler.Name = SeString.Empty;
-                continue;
-            }
+            // 不再隐藏原生名字。
+            // 原因：隐藏后名字节点的 Width 变 0，坐标计算直接失效（上次就是因此把牌画飞到屏幕角落）。
+            // 而 ImGui 的底板本来就画在游戏文字之上，只要底板不透明就看不到原字，没必要动 handler.Name。
 
             var profile = ResolveProfile(pc);
             if (profile == null)
@@ -140,7 +136,7 @@ public class NameplateService : IDisposable
             if (isLocal && config.EnableCustomPlate && !drewCustomPlate)
             {
                 drewCustomPlate = true;
-                DrawLocalCustomPlate(drawList, pc);
+                DrawLocalCustomPlate(drawList, pc, vp);
             }
 
             var profile = ResolveProfile(pc);
@@ -213,56 +209,19 @@ public class NameplateService : IDisposable
         HasAnimatedProfile = hasAnimated;
     }
 
-    /// <summary>
-    /// 找本地玩家自定义铭牌可用的屏幕锚点。
-    /// 从头顶往下试几个高度（不同种族/坐骑身高不同），并要求投影结果落在视口内 ——
-    /// 否则「投影成功但画在屏幕外」也会让玩家看不到任何东西。
-    /// </summary>
-    private bool TryGetLocalPlateAnchor(IPlayerCharacter pc, out Vector2 anchor)
+    private void DrawLocalCustomPlate(ImDrawListPtr drawList, IPlayerCharacter pc, ImGuiViewportPtr vp)
     {
-        anchor = default;
-
-        var vp = ImGui.GetMainViewport();
-        float vpLeft = vp.Pos.X;
-        float vpTop = vp.Pos.Y;
-        float vpRight = vp.Pos.X + vp.Size.X;
-        float vpBottom = vp.Pos.Y + vp.Size.Y;
-
-        // 名牌大致在头顶 1.5~1.9 米；从高到低试，坐骑/矮个子也能命中
-        Span<float> heights = [1.9f, 1.75f, 1.6f, 1.45f, 1.2f];
-
-        foreach (var height in heights)
-        {
-            var worldPos = pc.Position + new Vector3(0f, height, 0f);
-            if (!gameGui.WorldToScreen(worldPos, out var pos))
-                continue;
-
-            if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y))
-                continue;
-
-            // 留一点余量：铭牌本身有宽度，中心贴边时仍然可以画
-            const float margin = 120f;
-            if (pos.X < vpLeft - margin || pos.Y < vpTop - margin
-                || pos.X > vpRight + margin || pos.Y > vpBottom + margin)
-                continue;
-
-            anchor = pos;
-            return true;
-        }
-
-        return false;
-    }
-
-    private void DrawLocalCustomPlate(ImDrawListPtr drawList, IPlayerCharacter pc)
-    {
-        if (!TryGetLocalPlateAnchor(pc, out var anchorPos))
+        // 用和贴纸完全相同的坐标来源（AddonNamePlate 的 ScreenX/ScreenY + TextW）。
+        // 之前用 WorldToScreen 会和 ImGui 坐标系错位，把牌画到屏幕角落去。
+        if (!TryGetNamePlateScreenCenter(pc.EntityId, vp, out var center, out var nativeHalfWidth, out _))
             return;
 
         var displayName = string.IsNullOrWhiteSpace(config.MyProfile.CustomName)
             ? pc.Name.TextValue
             : config.MyProfile.CustomName;
 
-        CustomPlateRenderer.Draw(drawList, anchorPos, displayName, config, italicFontHandle);
+        // 把原生名字的半宽传进去，保证底板足够宽、能完全盖住游戏原字
+        CustomPlateRenderer.Draw(drawList, center, displayName, config, italicFontHandle, nativeHalfWidth);
     }
 
     private unsafe bool TryGetNamePlateScreenCenter(
