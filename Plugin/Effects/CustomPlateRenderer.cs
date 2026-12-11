@@ -115,14 +115,12 @@ public static class CustomPlateRenderer
         var (textSize, runeCount) = MeasureDisplayText(mode, textFont, fontSize, displayName);
         var geom = ComputeGeometry(center, textSize, scale);
 
-        // 1. 外发光（3 层同形多边形外扩：6px / 4px / 2px，alpha 递减）
         Span<Vector2> poly = stackalloc Vector2[5];
-        for (int i = 0; i < GlowLayers.Length; i++)
-        {
-            var (expand, alpha) = GlowLayers[i];
-            BuildExpandedPolygon(geom, expand * scale, poly);
-            drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, alpha));
-        }
+        float time = EffectClock.ElapsedMs / 1000f;
+
+        // 1. 边缘极淡底光（避免轮廓完全发虚，真正的动态感靠下面的火焰粒子）
+        BuildExpandedPolygon(geom, 3f * scale, poly);
+        drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, 0.06f));
 
         // 2. 底板（先铺底防抗锯齿接缝透底，再按 12 条横向梯形/三角分段填充起点->终点渐变）
         BuildExpandedPolygon(geom, 0f, poly);
@@ -131,6 +129,10 @@ public static class CustomPlateRenderer
 
         var borderCol = ToImColor(Vector3.Lerp(glowRgb, Vector3.One, 0.4f), 0.78f);
         drawList.AddPolyline(ref poly[0], 5, borderCol, ImDrawFlags.Closed, MathF.Max(1f, 1.25f * scale));
+
+        // 3. 边缘能量火焰：沿轮廓流动 + 向外向上飘散。
+        //    必须画在底板之后，否则出生点会被底板盖住。
+        DrawFlameEdge(drawList, geom, glowRgb, scale, time);
 
         // 3. 斜体名字（带 1px 深色投影，保证在紫粉底板上清晰可读）
         var textOrigin = new Vector2(center.X - textSize.X * 0.5f, center.Y - textSize.Y * 0.5f);
@@ -204,6 +206,109 @@ public static class CustomPlateRenderer
         dst[2] = new Vector2(xRightTop, yTop);
         dst[3] = new Vector2(xRightBot, yBot);
         dst[4] = new Vector2(xLeftShoulder, yBot);
+    }
+
+    /// <summary>
+    /// 沿底板轮廓分布的能量火焰粒子：沿边流动 → 向外法线扩散 → 向上飘散并淡出。
+    /// 替代原来的静态三层发光，做出「边缘在烧」的动态感。
+    /// </summary>
+    private static void DrawFlameEdge(
+        ImDrawListPtr drawList,
+        in PlateGeometry g,
+        Vector3 glowRgb,
+        float scale,
+        float time)
+    {
+        Span<Vector2> poly = stackalloc Vector2[5];
+        BuildExpandedPolygon(g, 0f, poly);
+
+        Span<float> segLen = stackalloc float[5];
+        float total = 0f;
+        for (int i = 0; i < 5; i++)
+        {
+            segLen[i] = Vector2.Distance(poly[i], poly[(i + 1) % 5]);
+            total += segLen[i];
+        }
+
+        if (total <= 2f)
+            return;
+
+        int count = Math.Clamp((int)(total / (9f * MathF.Max(0.6f, scale))), 24, 120);
+        var center = new Vector2((g.XLeftTip + g.XRightTop) * 0.5f, g.YMid);
+        var hotRgb = new Vector3(1f, 0.86f, 1f);
+
+        for (int i = 0; i < count; i++)
+        {
+            // 沿轮廓流动
+            float t = Frac(time * 0.35f + i / (float)count);
+            float dist = t * total;
+
+            int seg = 0;
+            float acc = 0f;
+            for (int s = 0; s < 5; s++)
+            {
+                if (dist <= acc + segLen[s])
+                {
+                    seg = s;
+                    break;
+                }
+                acc += segLen[s];
+            }
+
+            var p0 = poly[seg];
+            var p1 = poly[(seg + 1) % 5];
+            float local = segLen[seg] > 0.001f
+                ? Math.Clamp((dist - acc) / segLen[seg], 0f, 1f)
+                : 0f;
+            var onEdge = Vector2.Lerp(p0, p1, local);
+
+            var dir = p1 - p0;
+            float len = dir.Length();
+            if (len <= 0.001f)
+                continue;
+
+            var normal = new Vector2(dir.Y / len, -dir.X / len);
+            if (Vector2.Dot(normal, onEdge - center) < 0f)
+                normal = -normal;
+
+            // 各自的生命周期：向上飘 + 淡出
+            float seed = Hash01(i, 17);
+            float life = Frac(time * 1.5f + seed);
+            float alpha = MathF.Sin(life * MathF.PI);
+            if (alpha <= 0.04f)
+                continue;
+
+            var offset = normal * ((2f + life * 7f) * scale)
+                         + new Vector2(0f, -life * 11f * scale);
+            var pos = onEdge + offset;
+
+            var col = Vector3.Lerp(glowRgb, hotRgb, life * 0.7f);
+            float size = (1.2f + (1f - life) * 1.6f) * scale;
+
+            // 拖尾：往法线内侧 + 向下回退，做出火苗根部
+            for (int k = 2; k >= 1; k--)
+            {
+                var tail = pos + normal * (-k * 1.6f * scale) + new Vector2(0f, k * 2.4f * scale);
+                drawList.AddCircleFilled(tail, size * (1f - k * 0.2f),
+                    ToImColor(col, alpha * (0.5f - k * 0.14f)), 6);
+            }
+
+            drawList.AddCircleFilled(pos, size, ToImColor(col, alpha), 6);
+        }
+    }
+
+    private static float Frac(float v) => v - MathF.Floor(v);
+
+    private static float Hash01(int index, int salt)
+    {
+        unchecked
+        {
+            uint x = (uint)(index * 73856093) ^ (uint)(salt * 19349663);
+            x ^= x >> 13;
+            x *= 0x85ebca6b;
+            x ^= x >> 16;
+            return (x & 0xFFFFFF) / (float)0x1000000;
+        }
     }
 
     private static void DrawGradientPlateBody(
