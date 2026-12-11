@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.Gui.NamePlate;
+using Dalamud.Game.Text.SeStringHandling;
+using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Plugin.Services;
 using Dalamud.Bindings.ImGui;
 using FFXIVClientStructs.FFXIV.Client.UI;
@@ -23,6 +25,7 @@ public class NameplateService : IDisposable
     private readonly StickerManager stickerManager;
     private readonly SyncClient syncClient;
     private readonly Configuration config;
+    private readonly IFontHandle? italicFontHandle;
 
     /// <summary>当前视野内是否存在使用动画特效的玩家名牌。</summary>
     public bool HasAnimatedProfile { get; private set; }
@@ -34,7 +37,8 @@ public class NameplateService : IDisposable
         IGameGui gameGui,
         StickerManager stickerManager,
         SyncClient syncClient,
-        Configuration config)
+        Configuration config,
+        IFontHandle? italicFontHandle = null)
     {
         this.namePlateGui = namePlateGui;
         this.objectTable = objectTable;
@@ -43,6 +47,7 @@ public class NameplateService : IDisposable
         this.stickerManager = stickerManager;
         this.syncClient = syncClient;
         this.config = config;
+        this.italicFontHandle = italicFontHandle;
 
         this.namePlateGui.OnNamePlateUpdate += OnNamePlateUpdate;
     }
@@ -80,6 +85,13 @@ public class NameplateService : IDisposable
             if (pc == null)
                 continue;
 
+            bool isLocal = objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId;
+            if (isLocal && config.EnableCustomPlate)
+            {
+                handler.Name = SeString.Empty;
+                continue;
+            }
+
             var profile = ResolveProfile(pc);
             if (profile == null)
                 continue;
@@ -113,11 +125,20 @@ public class NameplateService : IDisposable
         var vp = ImGui.GetMainViewport();
         var drawList = ImGui.GetBackgroundDrawList(vp);
         bool hasAnimated = false;
+        var localPlayer = objectTable.LocalPlayer;
+        bool drewCustomPlate = false;
 
         foreach (var obj in objectTable)
         {
             if (obj is not IPlayerCharacter pc)
                 continue;
+
+            bool isLocal = localPlayer != null && pc.EntityId == localPlayer.EntityId;
+            if (isLocal && config.EnableCustomPlate && !drewCustomPlate)
+            {
+                drewCustomPlate = true;
+                DrawLocalCustomPlate(drawList, pc);
+            }
 
             var profile = ResolveProfile(pc);
             if (profile == null)
@@ -126,7 +147,7 @@ public class NameplateService : IDisposable
             if (profile.EffectId < 0)
                 profile.Migrate();
 
-            if (EffectRenderer.IsAnimated(profile))
+            if (!(isLocal && config.EnableCustomPlate) && EffectRenderer.IsAnimated(profile))
                 hasAnimated = true;
 
             bool showParticles = profile.ParticleKindId > 0;
@@ -187,6 +208,19 @@ public class NameplateService : IDisposable
         }
 
         HasAnimatedProfile = hasAnimated;
+    }
+
+    private void DrawLocalCustomPlate(ImDrawListPtr drawList, IPlayerCharacter pc)
+    {
+        var headWorldPos = pc.Position + new Vector3(0f, 1.9f, 0f);
+        if (!gameGui.WorldToScreen(headWorldPos, out var anchorPos))
+            return;
+
+        var displayName = string.IsNullOrWhiteSpace(config.MyProfile.CustomName)
+            ? pc.Name.TextValue
+            : config.MyProfile.CustomName;
+
+        CustomPlateRenderer.Draw(drawList, anchorPos, displayName, config, italicFontHandle);
     }
 
     private unsafe bool TryGetNamePlateScreenCenter(

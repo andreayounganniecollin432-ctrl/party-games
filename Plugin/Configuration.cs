@@ -45,6 +45,41 @@ public class Configuration : IPluginConfiguration
     public NameplateProfile MyProfile { get; set; } = new();
 
     /// <summary>
+    /// 是否启用自定义铭牌（仅作用于本地玩家自己，不同步、不影响其他玩家）
+    /// </summary>
+    public bool EnableCustomPlate { get; set; } = false;
+
+    /// <summary>
+    /// 自定义铭牌水平微调偏移（像素）
+    /// </summary>
+    public float PlateOffsetX { get; set; } = 0f;
+
+    /// <summary>
+    /// 自定义铭牌垂直微调偏移（像素）
+    /// </summary>
+    public float PlateOffsetY { get; set; } = 0f;
+
+    /// <summary>
+    /// 自定义铭牌缩放倍率（0.6 ~ 1.6）
+    /// </summary>
+    public float PlateScale { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 自定义铭牌底板渐变起点色（Hex）
+    /// </summary>
+    public string PlateStartHex { get; set; } = "#D63BFF";
+
+    /// <summary>
+    /// 自定义铭牌底板渐变终点色（Hex）
+    /// </summary>
+    public string PlateEndHex { get; set; } = "#7B2CBF";
+
+    /// <summary>
+    /// 自定义铭牌外发光颜色（Hex）
+    /// </summary>
+    public string PlateGlowHex { get; set; } = "#FF6AF0";
+
+    /// <summary>
     /// 把老配置迁移到当前版本。返回 true 表示有改动，需要回写。
     /// </summary>
     public bool Migrate()
