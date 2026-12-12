@@ -32,7 +32,7 @@ public static class CustomPlateRenderer
     /// </summary>
     public static readonly PlateThemeInfo[] PlateThemes =
     [
-        new("cat-white", "粉白猫爪", "plate-cat-white.png", 73f, 88f),
+        new("cat-white", "粉白猫爪", "plate-cat-white.png", 78f, 78f),
         new("purple", "紫粉霓虹", "plate-default.png", 68f, 34f),
     ];
 
@@ -148,18 +148,29 @@ public static class CustomPlateRenderer
         Span<Vector2> poly = stackalloc Vector2[5];
         float time = EffectClock.ElapsedMs / 1000f;
 
-        // 1. 边缘极淡底光（避免轮廓完全发虚，真正的动态感靠下面的火焰粒子）
-        BuildExpandedPolygon(geom, 3f * scale, poly);
-        drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, 0.06f));
-
-        // 2. 底板：PlateStyle 决定用美术贴图还是程序化渐变。
-        //    贴图 = 金属边/渐变/面板线都在图里，但配色固定；
-        //    程序化 = 可以用「起始色 / 结束色」调色，但没有材质细节。
+        // 底板：PlateStyle 决定用美术贴图还是程序化渐变。
+        // 贴图 = 金属边/渐变/面板线都在图里，但配色固定；
+        // 程序化 = 可以用「起始色 / 结束色」调色，但没有材质细节。
         float opacity = float.IsFinite(profile.PlateOpacity) ? Math.Clamp(profile.PlateOpacity, 0.2f, 1.0f) : 1.0f;
         int plateStyle = profile.PlateStyle == 1 ? 1 : 0;
-        if (plateStyle == 0 && TryResolvePlateTexture(profile.PlateThemeId, out var theme, out var tex))
+        // 贴图主题要先有初值，编译器才能确认 out 变量在所有分支都被赋值
+        PlateThemeInfo theme = PlateThemes[0];
+        IDalamudTextureWrap? tex = null;
+        bool usingTexture = plateStyle == 0 && TryResolvePlateTexture(profile.PlateThemeId, out theme, out tex);
+
+        // 1. 边缘极淡底光。
+        //    只在程序化模式下画：贴图自带完整轮廓（比如猫爪主题是圆角胶囊），
+        //    五边形底光和火焰轨迹跟贴图边缘对不上，会露出多余的棱角。
+        if (!usingTexture)
         {
-            DrawPlateTexture(drawList, geom, tex, theme.LeftSlicePx, theme.RightSlicePx, opacity);
+            BuildExpandedPolygon(geom, 3f * scale, poly);
+            drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, 0.06f));
+        }
+
+        // 2. 底板本体
+        if (usingTexture)
+        {
+            DrawPlateTexture(drawList, geom, tex!, theme.LeftSlicePx, theme.RightSlicePx, opacity);
         }
         else
         {
@@ -173,8 +184,9 @@ public static class CustomPlateRenderer
         }
 
         // 3. 边缘能量火焰：沿轮廓流动 + 向外向上飘散。
-        //    必须画在底板之后，否则出生点会被底板盖住。
-        DrawFlameEdge(drawList, geom, glowRgb, scale, time);
+        //    同样只在程序化模式画（贴图轮廓不是五边形，火焰轨迹会跑偏）。
+        if (!usingTexture)
+            DrawFlameEdge(drawList, geom, glowRgb, scale, time);
 
         // 3. 斜体名字（带 1px 深色投影，保证在紫粉底板上清晰可读）
         var textOrigin = new Vector2(center.X - textSize.X * 0.5f, center.Y - textSize.Y * 0.5f);
