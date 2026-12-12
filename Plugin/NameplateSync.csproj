@@ -13,5 +13,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\Stickers\*.png" />
+    <EmbeddedResource Include="assets\plate-default.png">
+      <LogicalName>plate-default.png</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Dalamud.Game.Text.SeStringHandling;
 using NameplateSync.Models;
+using NameplateSync.Services;
 
 namespace NameplateSync.Effects;
 
@@ -16,13 +17,27 @@ public static class EffectRenderer
 {
     private const int StackAllocLimit = 96;
     private const int MaxStaticCacheEntries = 512;
+    private const string DefaultFillColorHex = "#FFFFFF";
+    private const string DefaultEdgeColorHex = "#3A1C2E";
+    private const float DefaultEdgeIntensity = 0.45f;
+    private const float MinEdgeIntensity = 0.2f;
+    private const float MaxEdgeIntensity = 1.5f;
 
     private static readonly Dictionary<StaticKey, SeString> StaticCache = new();
     private static readonly Dictionary<(StaticKey Key, long Frame), SeString> AnimatedCache = new();
     private static long lastAnimatedFrame = -1;
 
     private readonly record struct StaticKey(
-        string Text, int EffectId, ulong PaletteHash, int SpeedBucket, int EdgeBucket);
+        string Text,
+        int EffectId,
+        ulong PaletteHash,
+        int SpeedBucket,
+        int EdgeBucket,
+        int FillMode,
+        uint FillColorRgba,
+        int EdgeMode,
+        uint EdgeColorRgba,
+        int EdgeIntensityBucket);
 
     /// <summary>
     /// 规范化 EffectId。P2 起 10 种特效全部实现，只把越界值降级为 Static。
@@ -33,6 +48,22 @@ public static class EffectRenderer
         _ => TextEffect.Static,
     };
 
+    /// <summary>规范化主色模式：仅 0（跟随特效）与 1（固定颜色），其余回落 0。</summary>
+    public static int NormalizeFillMode(int fillMode) => fillMode == 1 ? 1 : 0;
+
+    /// <summary>规范化描边模式：0（跟随主色）、1（固定颜色）、2（独立炫彩），其余回落 0。</summary>
+    public static int NormalizeEdgeMode(int edgeMode) => edgeMode is 1 or 2 ? edgeMode : 0;
+
+    /// <summary>规范化描边强度倍率到 [0.2, 1.5]，非有限数回落默认值 0.45。</summary>
+    public static float NormalizeEdgeIntensity(float intensity)
+        => float.IsFinite(intensity)
+            ? Math.Clamp(intensity, MinEdgeIntensity, MaxEdgeIntensity)
+            : DefaultEdgeIntensity;
+
+    /// <summary>空值/空白 Hex 回落默认色值，避免空引用。</summary>
+    public static string NormalizeHexOrDefault(string? hex, string fallback)
+        => string.IsNullOrWhiteSpace(hex) ? fallback : hex;
+
     public static bool IsAnimated(TextEffect effect)
         => effect is not TextEffect.Static and not TextEffect.Gradient;
 
@@ -41,7 +72,9 @@ public static class EffectRenderer
         if (profile.EffectId < 0)
             profile.Migrate();
 
-        return IsAnimated(NormalizeEffect(profile.EffectId));
+        bool usesEffect = NormalizeFillMode(profile.FillMode) == 0
+            || NormalizeEdgeMode(profile.EdgeMode) == 2;
+        return usesEffect && IsAnimated(NormalizeEffect(profile.EffectId));
     }
 
     public static void ClearCaches()
@@ -69,19 +102,42 @@ public static class EffectRenderer
         if (n == 0)
             return SeString.Empty;
 
+        int fillMode = NormalizeFillMode(p.FillMode);
+        int edgeMode = NormalizeEdgeMode(p.EdgeMode);
+        var fillRgb = ColorHelper.HexToVector3(NormalizeHexOrDefault(p.FillColorHex, DefaultFillColorHex));
+        var edgeRgb = ColorHelper.HexToVector3(NormalizeHexOrDefault(p.EdgeColorHex, DefaultEdgeColorHex));
+        float edgeIntensity = NormalizeEdgeIntensity(p.EdgeIntensity);
+
         float speed = Math.Clamp(p.FlowSpeed, 0.1f, 5.0f);
-        bool animated = IsAnimated(effect);
+        bool usesEffect = fillMode == 0 || edgeMode == 2;
+        bool animated = usesEffect && IsAnimated(effect);
         int speedBucket = animated ? (int)MathF.Round(speed * 100f) : 0;
         int edgeBucket = (int)MathF.Round(Math.Clamp(p.EdgeStrength, 0f, 1f) * 100f);
 
-        var key = new StaticKey(text, (int)effect, palette.ContentHash, speedBucket, edgeBucket);
+        int keyEffect = usesEffect ? (int)effect : -1;
+        ulong keyPaletteHash = usesEffect ? palette.ContentHash : 0UL;
+        uint fillColorRgba = fillMode == 1 ? PaletteUtil.ToRgba(fillRgb) : 0u;
+        uint edgeColorRgba = edgeMode == 1 ? PaletteUtil.ToRgba(edgeRgb) : 0u;
+        int edgeIntensityBucket = (int)MathF.Round(edgeIntensity * 1000f);
+
+        var key = new StaticKey(
+            text,
+            keyEffect,
+            keyPaletteHash,
+            speedBucket,
+            edgeBucket,
+            fillMode,
+            fillColorRgba,
+            edgeMode,
+            edgeColorRgba,
+            edgeIntensityBucket);
 
         if (!animated)
         {
             if (StaticCache.TryGetValue(key, out var cachedStatic))
                 return cachedStatic;
 
-            var built = BuildCore(effect, text, n, speed, palette);
+            var built = BuildCore(effect, text, n, speed, palette, fillMode, fillRgb, edgeMode, edgeRgb, edgeIntensity);
             if (StaticCache.Count >= MaxStaticCacheEntries)
                 StaticCache.Clear();
             StaticCache[key] = built;
@@ -99,14 +155,26 @@ public static class EffectRenderer
         if (AnimatedCache.TryGetValue(animKey, out var cachedAnim))
             return cachedAnim;
 
-        var builtAnim = BuildCore(effect, text, n, speed, palette);
+        var builtAnim = BuildCore(effect, text, n, speed, palette, fillMode, fillRgb, edgeMode, edgeRgb, edgeIntensity);
         AnimatedCache[animKey] = builtAnim;
         return builtAnim;
     }
 
-    private static SeString BuildCore(TextEffect effect, string text, int n, float speed, Palette palette)
+    private static SeString BuildCore(
+        TextEffect effect,
+        string text,
+        int n,
+        float speed,
+        Palette palette,
+        int fillMode,
+        Vector3 fillRgb,
+        int edgeMode,
+        Vector3 edgeRgb,
+        float edgeIntensity)
     {
         int[]? rented = null;
+        Vector3[]? rentedRgb = null;
+
         Span<uint> fg = n <= StackAllocLimit
             ? stackalloc uint[n]
             : MemoryMarshal.Cast<int, uint>((rented = ArrayPool<int>.Shared.Rent(n * 2)).AsSpan(0, n));
@@ -114,15 +182,23 @@ public static class EffectRenderer
             ? stackalloc uint[n]
             : MemoryMarshal.Cast<int, uint>(rented!.AsSpan(n, n));
 
+        // 仅在 EdgeMode == 0 时保留主色阶段浮点 RGB，避免 uint->byte->float 缩放引入量化误差
+        int rgbLen = edgeMode == 0 ? n : 0;
+        Span<Vector3> fgRgb = rgbLen <= StackAllocLimit
+            ? stackalloc Vector3[rgbLen]
+            : (rentedRgb = ArrayPool<Vector3>.Shared.Rent(rgbLen)).AsSpan(0, rgbLen);
+
         try
         {
-            Compute(effect, n, speed, palette, fg, edge);
+            Compute(effect, n, speed, palette, fillMode, fillRgb, edgeMode, edgeRgb, edgeIntensity, fg, fgRgb, edge);
             return Emit(text, fg, edge);
         }
         finally
         {
             if (rented != null)
                 ArrayPool<int>.Shared.Return(rented);
+            if (rentedRgb != null)
+                ArrayPool<Vector3>.Shared.Return(rentedRgb);
         }
     }
 
@@ -131,117 +207,121 @@ public static class EffectRenderer
         int n,
         float speed,
         Palette palette,
+        int fillMode,
+        Vector3 fillRgb,
+        int edgeMode,
+        Vector3 edgeRgb,
+        float edgeIntensity,
         Span<uint> fg,
+        Span<Vector3> fgRgb,
         Span<uint> edge)
     {
         double t = EffectClock.Seconds;
-        int palLen = palette.Length;
 
+        // 阶段 A：只算主色
+        if (fillMode == 1)
+        {
+            fg.Fill(PaletteUtil.ToRgba(fillRgb));
+            if (edgeMode == 0)
+                fgRgb.Fill(fillRgb);
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                var c = SampleEffect(effect, i, n, t, speed, palette);
+                fg[i] = PaletteUtil.ToRgba(c);
+                if (edgeMode == 0)
+                    fgRgb[i] = c;
+            }
+        }
+
+        // 阶段 B：主色算完之后，独立计算描边
+        if (edgeMode == 0)
+        {
+            for (int i = 0; i < n; i++)
+                edge[i] = PaletteUtil.ToRgba(fgRgb[i] * edgeIntensity);
+        }
+        else if (edgeMode == 1)
+        {
+            edge.Fill(PaletteUtil.ToRgba(edgeRgb * edgeIntensity));
+        }
+        else
+        {
+            float edgeSpeed = speed * 0.6f;
+            for (int i = 0; i < n; i++)
+            {
+                var e = SampleEffect(effect, i + 3, n, t, edgeSpeed, palette) * edgeIntensity;
+                edge[i] = PaletteUtil.ToRgba(e);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 按特效算法采样单个字符的 RGB（0~1）。
+    /// 主色阶段与独立炫彩描边阶段共用同一套逻辑，避免两套算法漂移。
+    /// </summary>
+    private static Vector3 SampleEffect(
+        TextEffect effect,
+        int index,
+        int n,
+        double t,
+        float speed,
+        Palette palette)
+    {
         switch (effect)
         {
             case TextEffect.Static:
-            {
-                var c = palette.SampleAt(0.0, 0f, 0);
-                fg.Fill(PaletteUtil.ToRgba(c));
-                edge.Fill(PaletteUtil.ToRgba(c * 0.45f));
-                break;
-            }
+                return palette.SampleAt(0.0, 0f, 0);
+
             case TextEffect.Gradient:
             {
-                for (int i = 0; i < n; i++)
-                {
-                    double pos = n <= 1 ? 0.0 : (double)i * (palLen - 1) / (n - 1);
-                    var c = palette.SampleAtPosition(pos);
-                    fg[i] = PaletteUtil.ToRgba(c);
-                    edge[i] = PaletteUtil.ToRgba(c * 0.45f);
-                }
-                break;
+                double pos = n <= 1 ? 0.0 : (double)index * (palette.Length - 1) / (n - 1);
+                return palette.SampleAtPosition(pos);
             }
+
             case TextEffect.GradientWave:
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    var c = palette.SampleAt(t, speed, i, 12f);
-                    var e = palette.SampleAt(t, speed * 0.6f, i, 12f) * 0.45f;
-                    fg[i] = PaletteUtil.ToRgba(c);
-                    edge[i] = PaletteUtil.ToRgba(e);
-                }
-                break;
-            }
+                return palette.SampleAt(t, speed, index, 12f);
+
             case TextEffect.GradientPulse:
-            {
-                var c = palette.SampleAt(t, speed, 0, 12f);
-                fg.Fill(PaletteUtil.ToRgba(c));
-                edge.Fill(PaletteUtil.ToRgba(c * 0.45f));
-                break;
-            }
+                return palette.SampleAt(t, speed, 0, 12f);
+
             case TextEffect.Rainbow:
             {
-                for (int i = 0; i < n; i++)
-                {
-                    double hue = i * 0.08 - t * speed * 0.15;
-                    hue -= Math.Floor(hue);
-                    var c = PaletteUtil.HsvToRgb((float)hue, 0.72f, 1.0f);
-                    fg[i] = PaletteUtil.ToRgba(c);
-                    edge[i] = PaletteUtil.ToRgba(c * 0.45f);
-                }
-                break;
+                double hue = index * 0.08 - t * speed * 0.15;
+                hue -= Math.Floor(hue);
+                return PaletteUtil.HsvToRgb((float)hue, 0.72f, 1.0f);
             }
+
             case TextEffect.Aurora:
             {
-                for (int i = 0; i < n; i++)
-                {
-                    var baseCol = palette.SampleAt(t, speed, i, 10f);
-                    float mod = (float)(0.75 + 0.25 * Math.Sin(t * 1.2 + i * 0.5));
-                    var c = baseCol * mod;
-                    fg[i] = PaletteUtil.ToRgba(c);
-                    edge[i] = PaletteUtil.ToRgba(c * 0.45f);
-                }
-                break;
+                var baseCol = palette.SampleAt(t, speed, index, 10f);
+                float mod = (float)(0.75 + 0.25 * Math.Sin(t * 1.2 + index * 0.5));
+                return baseCol * mod;
             }
+
             case TextEffect.Neon:
             {
-                // 主色拉高对比，描边提亮到接近白 —— 模仿霓虹灯管
                 var baseCol = palette.SampleAt(t, speed, 0, 6f);
-                var neon = Vector3.Clamp(baseCol * 1.25f, Vector3.Zero, Vector3.One);
-                var glow = Vector3.Lerp(neon * 1.35f, Vector3.One, 0.4f);
-                fg.Fill(PaletteUtil.ToRgba(neon));
-                edge.Fill(PaletteUtil.ToRgba(Vector3.Clamp(glow, Vector3.Zero, Vector3.One)));
-                break;
+                return Vector3.Clamp(baseCol * 1.25f, Vector3.Zero, Vector3.One);
             }
+
             case TextEffect.Fire:
-            {
                 // 负相位 = 反向流动（视觉上向上窜）
-                for (int i = 0; i < n; i++)
-                {
-                    var c = palette.SampleAt(-t, speed, i * 3, 10f);
-                    fg[i] = PaletteUtil.ToRgba(c);
-                    edge[i] = PaletteUtil.ToRgba(c * 0.45f);
-                }
-                break;
-            }
+                return palette.SampleAt(-t, speed, index * 3, 10f);
+
             case TextEffect.Ice:
-            {
-                // 慢速流动 + 描边亮度低频闪烁（不用 alpha，名牌不支持）
-                for (int i = 0; i < n; i++)
-                {
-                    var c = palette.SampleAt(t, speed * 0.4f, i, 6f);
-                    float flick = 0.85f + 0.15f * MathF.Sin((float)(t * 2.0 + i));
-                    fg[i] = PaletteUtil.ToRgba(c);
-                    edge[i] = PaletteUtil.ToRgba(
-                        Vector3.Clamp(Vector3.Lerp(c, Vector3.One, 0.6f) * flick, Vector3.Zero, Vector3.One));
-                }
-                break;
-            }
+                return palette.SampleAt(t, speed * 0.4f, index, 6f);
+
             case TextEffect.Fade:
             {
                 // 整段明暗呼吸，用颜色亮度而不是 alpha
                 float breath = 0.55f + 0.45f * MathF.Sin((float)(t * 2.0));
-                var c = palette.SampleAt(t, speed, 0, 8f) * breath;
-                fg.Fill(PaletteUtil.ToRgba(c));
-                edge.Fill(PaletteUtil.ToRgba(c * 0.45f));
-                break;
+                return palette.SampleAt(t, speed, 0, 8f) * breath;
             }
+
+            default:
+                return palette.SampleAt(0.0, 0f, 0);
         }
     }
 
