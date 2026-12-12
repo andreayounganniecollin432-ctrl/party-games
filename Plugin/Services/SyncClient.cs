@@ -21,9 +21,12 @@ public class SyncClient : IDisposable
     private ClientWebSocket? ws;
     private CancellationTokenSource? cts;
     private readonly SemaphoreSlim sendLock = new(1, 1);
+    private long lastStatsRequestTs;
 
     public bool IsConnected => ws is { State: WebSocketState.Open };
     public string StatusText { get; private set; } = "未连接";
+    public int OnlineCount { get; private set; }
+    public int ProfileCount { get; private set; }
 
     public SyncClient(Configuration config, IPluginLog log)
     {
@@ -54,6 +57,8 @@ public class SyncClient : IDisposable
         }
         catch { /* ignore */ }
         ws = null;
+        OnlineCount = 0;
+        ProfileCount = 0;
         StatusText = "已断开";
     }
 
@@ -100,10 +105,22 @@ public class SyncClient : IDisposable
                     await PublishProfileAsync(config.MyProfile);
                 }
 
+                // 兼容未主动推送 stats 的旧服务器：连接后节流请求一次（30 秒内不重复发，避免重连风暴放大请求）
+                var nowTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (nowTs - lastStatsRequestTs >= 30)
+                {
+                    lastStatsRequestTs = nowTs;
+                    await SendJsonAsync(new { type = "stats" });
+                }
+
                 await ReceiveLoopAsync(ws, token);
+                OnlineCount = 0;
+                ProfileCount = 0;
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
+                OnlineCount = 0;
+                ProfileCount = 0;
                 StatusText = $"重连中 ({ex.Message})";
                 log.Warning($"NameplateSync 连接断开: {ex.Message}");
             }
@@ -142,10 +159,33 @@ public class SyncClient : IDisposable
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
+
+            // 无论消息是什么 type，只要携带了 online / profiles 字段就更新（旧服务器无此字段时静默保持 0）
+            if (root.TryGetProperty("online", out var onlineProp)
+                && onlineProp.ValueKind == JsonValueKind.Number
+                && onlineProp.TryGetInt32(out var onlineVal)
+                && onlineVal >= 0)
+            {
+                OnlineCount = onlineVal;
+            }
+
+            if (root.TryGetProperty("profiles", out var profilesProp)
+                && profilesProp.ValueKind == JsonValueKind.Number
+                && profilesProp.TryGetInt32(out var profilesVal)
+                && profilesVal >= 0)
+            {
+                ProfileCount = profilesVal;
+            }
+
             if (!root.TryGetProperty("type", out var typeProp))
                 return;
 
             var type = typeProp.GetString();
+            if (type == "stats")
+            {
+                return;
+            }
+
             if (type == "profiles" && root.TryGetProperty("items", out var items))
             {
                 foreach (var item in items.EnumerateArray())

@@ -43,6 +43,20 @@ export class SyncRoom {
 
     this.ctx.acceptWebSocket(server);
 
+    // 连接建立后主动推一次在线与配置统计，客户端连上即知人数，无需额外 HTTP 请求
+    let profiles = 0;
+    try {
+      const stored = await this.ctx.storage.list({ prefix: PROFILE_PREFIX });
+      profiles = stored.size;
+    } catch {
+      /* ignore */
+    }
+    this.safeSend(server, {
+      type: 'stats',
+      online: Math.max(1, this.liveSockets().length),
+      profiles,
+    });
+
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -85,6 +99,7 @@ export class SyncRoom {
         this.ctx.storage,
         (obj) => this.safeSend(ws, obj),
         (obj) => this.broadcast(obj),
+        () => this.liveSockets().length,
       );
     } catch (e) {
       // 单条消息出错不能拖垮整个房间
@@ -116,8 +131,9 @@ export class SyncRoom {
   }
 
   broadcast(obj) {
-    const data = JSON.stringify(obj);
-    for (const ws of this.liveSockets()) {
+    const sockets = this.liveSockets();
+    const data = JSON.stringify({ ...obj, online: sockets.length });
+    for (const ws of sockets) {
       try {
         ws.send(data);
       } catch {

@@ -53,9 +53,21 @@ public class ConfigWindow : Window
     {
         var p = config.MyProfile;
 
+        string onlinePart;
+        if (syncClient.IsConnected)
+        {
+            string onlineStr = syncClient.OnlineCount > 0 ? syncClient.OnlineCount.ToString() : "--";
+            string profileStr = syncClient.ProfileCount > 0 ? syncClient.ProfileCount.ToString() : "--";
+            onlinePart = $"在线 {onlineStr} 人 · 已收录 {profileStr} 份配置";
+        }
+        else
+        {
+            onlinePart = "离线";
+        }
+
         ImGui.TextColored(
             syncClient.IsConnected ? new Vector4(0.4f, 0.95f, 0.5f, 1f) : new Vector4(1f, 0.65f, 0.35f, 1f),
-            $"同步状态: {syncClient.StatusText}");
+            $"同步状态: {syncClient.StatusText}  |  {onlinePart}");
 
         ImGui.Separator();
 

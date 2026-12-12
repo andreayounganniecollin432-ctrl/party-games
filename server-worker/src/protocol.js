@@ -1,7 +1,7 @@
 // 协议层：纯逻辑，不依赖 Workers 运行时，方便本地单测。
 // 完全兼容现有 Plugin/Services/SyncClient.cs 的消息格式：
-//   客户端 -> 服务器：{ type: "upsert", profile } / { type: "query", keys: [...] }
-//   服务器 -> 客户端：{ type: "profile_update", profile } / { type: "profiles", items: [...] }
+//   客户端 -> 服务器：{ type: "upsert", profile } / { type: "query", keys: [...] } / { type: "stats" }
+//   服务器 -> 客户端：{ type: "profile_update", profile, online } / { type: "profiles", items: [...] } / { type: "stats", online, profiles }
 
 export const PROFILE_PREFIX = 'profile:';
 
@@ -22,9 +22,10 @@ export function normalizeKey(profile) {
  * @param {{get:Function, put:Function}} store DO storage
  * @param {(obj:any)=>void} reply 只发给发送者
  * @param {(obj:any)=>void} broadcast 发给所有连接（含发送者）
- * @returns {Promise<{ok?:string, error?:string, key?:string, count?:number}>}
+ * @param {(()=>number)|null} [getOnlineCount] 获取当前在线连接数（可选，保持 4 参数调用向后兼容）
+ * @returns {Promise<{ok?:string, error?:string, key?:string, count?:number, online?:number, profiles?:number}>}
  */
-export async function handleClientMessage(raw, store, reply, broadcast) {
+export async function handleClientMessage(raw, store, reply, broadcast, getOnlineCount = null) {
   if (typeof raw !== 'string' || raw.length === 0) return { error: 'empty' };
   // 粗粒度上限，防止有人塞几 MB
   if (raw.length > MAX_PROFILE_BYTES * 2) return { error: 'too large' };
@@ -77,6 +78,17 @@ export async function handleClientMessage(raw, store, reply, broadcast) {
 
       reply({ type: 'profiles', items });
       return { ok: 'query', count: items.length };
+    }
+
+    case 'stats': {
+      const online = typeof getOnlineCount === 'function' ? Number(getOnlineCount()) || 0 : 0;
+      let profiles = 0;
+      if (typeof store?.list === 'function') {
+        const stored = await store.list({ prefix: PROFILE_PREFIX });
+        profiles = stored?.size ?? 0;
+      }
+      reply({ type: 'stats', online, profiles });
+      return { ok: 'stats', online, profiles };
     }
 
     default:
