@@ -67,6 +67,12 @@ dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="C:\Coral\
 12. **实心铭牌会盖住游戏原生 UI**（血条、小队、目标条）：`BackgroundDrawList` 在游戏 UI 之上，
     这是 ImGui 层的固有限制，D3D 层也解决不了（Present 时所有 UI 都已画完）。
     只能靠调偏移避开、或降低底板不透明度
+13. **版本号有两个真相源**：`Plugin/NameplateSync.csproj` 的 `<Version>` 和
+    `Plugin/NameplateSync.json` 的 `AssemblyVersion`。本地构建时 SDK 会用 csproj 覆盖源 json，
+    但 **CI 那个 SDK 版本只复制、不覆盖** → 会打出「新代码 + 旧版本号」的包，
+    然后 CI 的 Sync 步骤「以包内为准」把旧版本写回清单，把错误固化（1.0.2.9 就这样没发出去）。
+    workflow 已在 Build 前加「Sync source manifest version from csproj」步骤兜住；
+    **手动发版时也要自己同步这两个值**
 
 ## 当前状态
 
