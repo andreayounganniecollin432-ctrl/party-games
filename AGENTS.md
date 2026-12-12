@@ -76,10 +76,11 @@ dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="C:\Coral\
 
 ## 当前状态
 
-- **线上版本 1.0.2.8**（main 已发版，玩家可用）
-- **开发分支 `feat/d3d-layer`**：D3D11 额外渲染层 MVP，**未合并、未发版**
+- **线上版本见 `Plugin/NameplateSync.csproj`**（main 已发版，玩家可用）
+- **D3D11 渲染层已合入 main（1.0.3.1 起）**，默认关闭（`EnableD3DLayer = false`），
+  开关在 `/npsync` 基础区。**实机验收仍未完成**，属于实验性功能
 - 同步服务器：Cloudflare Workers（`wss://nameplatesync.sepia-storm.workers.dev/ws`）
-- 自定义铭牌：仅本地玩家生效，不参与同步
+- 自定义铭牌：配置已进 `NameplateProfile`，**参与同步**（别人能看到你的铭牌）
 
 ## 开发中：D3D11 渲染层（`feat/d3d-layer`）
 
