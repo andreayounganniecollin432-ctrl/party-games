@@ -69,6 +69,7 @@ public sealed class Plugin : IDalamudPlugin
         var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
         italicPlateFontHandle = TryCreateItalicPlateFontHandle(pluginInterface, log);
         stickerManager = new StickerManager(textureProvider, log, assemblyDir);
+        CustomPlateRenderer.Log = log;
         CustomPlateRenderer.ResetPlateTextures();
         LoadPlateTextures(textureProvider, log);
         syncClient = new SyncClient(config, log);
@@ -258,5 +259,6 @@ public sealed class Plugin : IDalamudPlugin
         italicPlateFontHandle?.Dispose();
 
         CustomPlateRenderer.DisposePlateTextures();
+        CustomPlateRenderer.Log = null;
     }
 }
