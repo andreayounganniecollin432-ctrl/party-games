@@ -35,6 +35,7 @@ public static class EffectRenderer
         int EdgeBucket,
         int FillMode,
         uint FillColorRgba,
+        bool EdgeEnabled,
         int EdgeMode,
         uint EdgeColorRgba,
         int EdgeIntensityBucket);
@@ -73,7 +74,7 @@ public static class EffectRenderer
             profile.Migrate();
 
         bool usesEffect = NormalizeFillMode(profile.FillMode) == 0
-            || NormalizeEdgeMode(profile.EdgeMode) == 2;
+            || (profile.EdgeEnabled && NormalizeEdgeMode(profile.EdgeMode) == 2);
         return usesEffect && IsAnimated(NormalizeEffect(profile.EffectId));
     }
 
@@ -103,13 +104,14 @@ public static class EffectRenderer
             return SeString.Empty;
 
         int fillMode = NormalizeFillMode(p.FillMode);
+        bool edgeEnabled = p.EdgeEnabled;
         int edgeMode = NormalizeEdgeMode(p.EdgeMode);
         var fillRgb = ColorHelper.HexToVector3(NormalizeHexOrDefault(p.FillColorHex, DefaultFillColorHex));
         var edgeRgb = ColorHelper.HexToVector3(NormalizeHexOrDefault(p.EdgeColorHex, DefaultEdgeColorHex));
         float edgeIntensity = NormalizeEdgeIntensity(p.EdgeIntensity);
 
         float speed = Math.Clamp(p.FlowSpeed, 0.1f, 5.0f);
-        bool usesEffect = fillMode == 0 || edgeMode == 2;
+        bool usesEffect = fillMode == 0 || (edgeEnabled && edgeMode == 2);
         bool animated = usesEffect && IsAnimated(effect);
         int speedBucket = animated ? (int)MathF.Round(speed * 100f) : 0;
         int edgeBucket = (int)MathF.Round(Math.Clamp(p.EdgeStrength, 0f, 1f) * 100f);
@@ -117,8 +119,8 @@ public static class EffectRenderer
         int keyEffect = usesEffect ? (int)effect : -1;
         ulong keyPaletteHash = usesEffect ? palette.ContentHash : 0UL;
         uint fillColorRgba = fillMode == 1 ? PaletteUtil.ToRgba(fillRgb) : 0u;
-        uint edgeColorRgba = edgeMode == 1 ? PaletteUtil.ToRgba(edgeRgb) : 0u;
-        int edgeIntensityBucket = (int)MathF.Round(edgeIntensity * 1000f);
+        uint edgeColorRgba = (edgeEnabled && edgeMode == 1) ? PaletteUtil.ToRgba(edgeRgb) : 0u;
+        int edgeIntensityBucket = edgeEnabled ? (int)MathF.Round(edgeIntensity * 1000f) : 0;
 
         var key = new StaticKey(
             text,
@@ -128,7 +130,8 @@ public static class EffectRenderer
             edgeBucket,
             fillMode,
             fillColorRgba,
-            edgeMode,
+            edgeEnabled,
+            edgeEnabled ? edgeMode : -1,
             edgeColorRgba,
             edgeIntensityBucket);
 
@@ -137,7 +140,7 @@ public static class EffectRenderer
             if (StaticCache.TryGetValue(key, out var cachedStatic))
                 return cachedStatic;
 
-            var built = BuildCore(effect, text, n, speed, palette, fillMode, fillRgb, edgeMode, edgeRgb, edgeIntensity);
+            var built = BuildCore(effect, text, n, speed, palette, fillMode, fillRgb, edgeEnabled, edgeMode, edgeRgb, edgeIntensity);
             if (StaticCache.Count >= MaxStaticCacheEntries)
                 StaticCache.Clear();
             StaticCache[key] = built;
@@ -155,7 +158,7 @@ public static class EffectRenderer
         if (AnimatedCache.TryGetValue(animKey, out var cachedAnim))
             return cachedAnim;
 
-        var builtAnim = BuildCore(effect, text, n, speed, palette, fillMode, fillRgb, edgeMode, edgeRgb, edgeIntensity);
+        var builtAnim = BuildCore(effect, text, n, speed, palette, fillMode, fillRgb, edgeEnabled, edgeMode, edgeRgb, edgeIntensity);
         AnimatedCache[animKey] = builtAnim;
         return builtAnim;
     }
@@ -168,6 +171,7 @@ public static class EffectRenderer
         Palette palette,
         int fillMode,
         Vector3 fillRgb,
+        bool edgeEnabled,
         int edgeMode,
         Vector3 edgeRgb,
         float edgeIntensity)
@@ -182,15 +186,15 @@ public static class EffectRenderer
             ? stackalloc uint[n]
             : MemoryMarshal.Cast<int, uint>(rented!.AsSpan(n, n));
 
-        // 仅在 EdgeMode == 0 时保留主色阶段浮点 RGB，避免 uint->byte->float 缩放引入量化误差
-        int rgbLen = edgeMode == 0 ? n : 0;
+        // 仅在启用描边且 EdgeMode == 0 时保留主色阶段浮点 RGB，避免 uint->byte->float 缩放引入量化误差
+        int rgbLen = (edgeEnabled && edgeMode == 0) ? n : 0;
         Span<Vector3> fgRgb = rgbLen <= StackAllocLimit
             ? stackalloc Vector3[rgbLen]
             : (rentedRgb = ArrayPool<Vector3>.Shared.Rent(rgbLen)).AsSpan(0, rgbLen);
 
         try
         {
-            Compute(effect, n, speed, palette, fillMode, fillRgb, edgeMode, edgeRgb, edgeIntensity, fg, fgRgb, edge);
+            Compute(effect, n, speed, palette, fillMode, fillRgb, edgeEnabled, edgeMode, edgeRgb, edgeIntensity, fg, fgRgb, edge);
             return Emit(text, fg, edge);
         }
         finally
@@ -209,6 +213,7 @@ public static class EffectRenderer
         Palette palette,
         int fillMode,
         Vector3 fillRgb,
+        bool edgeEnabled,
         int edgeMode,
         Vector3 edgeRgb,
         float edgeIntensity,
@@ -219,10 +224,11 @@ public static class EffectRenderer
         double t = EffectClock.Seconds;
 
         // 阶段 A：只算主色
+        bool needFgRgb = edgeEnabled && edgeMode == 0;
         if (fillMode == 1)
         {
             fg.Fill(PaletteUtil.ToRgba(fillRgb));
-            if (edgeMode == 0)
+            if (needFgRgb)
                 fgRgb.Fill(fillRgb);
         }
         else
@@ -231,12 +237,19 @@ public static class EffectRenderer
             {
                 var c = SampleEffect(effect, i, n, t, speed, palette);
                 fg[i] = PaletteUtil.ToRgba(c);
-                if (edgeMode == 0)
+                if (needFgRgb)
                     fgRgb[i] = c;
             }
         }
 
         // 阶段 B：主色算完之后，独立计算描边
+        // 游戏强制绘制描边，无法彻底关闭；EdgeEnabled == false 时让描边色 = 主色，视觉上隐形。
+        if (!edgeEnabled)
+        {
+            fg.CopyTo(edge);
+            return;
+        }
+
         if (edgeMode == 0)
         {
             for (int i = 0; i < n; i++)

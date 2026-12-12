@@ -230,7 +230,7 @@ public class ConfigWindow : Window
             p.EffectId, p.PaletteId ?? string.Empty,
             p.CustomPaletteHexes is { Length: > 0 } ? string.Join(',', p.CustomPaletteHexes) : string.Empty,
             p.FillMode, p.FillColorHex ?? string.Empty,
-            p.EdgeMode, p.EdgeColorHex ?? string.Empty, p.EdgeIntensity,
+            p.EdgeEnabled, p.EdgeMode, p.EdgeColorHex ?? string.Empty, p.EdgeIntensity,
             p.ParticleKindId,
             p.ParticleScale, p.ParticleFollowPalette, p.EdgeStrength,
             p.EnableFancyFx, p.SparkleCount,

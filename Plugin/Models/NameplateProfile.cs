@@ -159,6 +159,11 @@ public class NameplateProfile
     public string FillColorHex { get; set; } = "#FFFFFF";
 
     /// <summary>
+    /// 是否启用描边（默认 true；关闭时渲染层将描边色设为与主色一致，视觉上隐藏描边）
+    /// </summary>
+    public bool EdgeEnabled { get; set; } = true;
+
+    /// <summary>
     /// 描边模式：0 = 跟随主色（现状，edge = fg * intensity）；
     ///          1 = 固定颜色；2 = 独立炫彩（描边自己按特效流动，速度可不同）
     /// </summary>
