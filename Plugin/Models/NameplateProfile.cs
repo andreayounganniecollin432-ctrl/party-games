@@ -190,7 +190,7 @@ public class NameplateProfile
     public string PlateThemeId { get; set; } = "cat-white";
 
     /// <summary>
-    /// 自定义铭牌底板样式：0 = 美术贴图，1 = 程序化渐变
+    /// 自定义铭牌底板样式：0 = 美术贴图，1 = 程序化渐变，2 = 矢量绘制
     /// </summary>
     public int PlateStyle { get; set; } = 0;
 
@@ -230,6 +230,7 @@ public class NameplateProfile
     public string PlateEndHex { get; set; } = "#7B2CBF";
 
     /// <summary>
+    /// <summary>
     /// 自定义铭牌字体 ID（builtin-oswald-italic / builtin-orbitron / builtin-rajdhani / system-arial-italic / user:&lt;文件名&gt;）
     /// </summary>
     public string PlateFontId { get; set; } = "builtin-oswald-italic";
@@ -250,9 +251,60 @@ public class NameplateProfile
     public bool PlateFontItalic { get; set; } = true;
 
     /// <summary>
-    /// 自定义铭牌文字描边宽度（1 ~ 3 px，描边偏移量）
+    /// 自定义铭牌**文字**描边宽度（1 ~ 3 px，描边偏移量）。
+    /// 注意和 PlateOutlineWidth（矢量底板外描边粗细）不是一回事。
     /// </summary>
-    public int PlateOutlineWidth { get; set; } = 1;
+    public int PlateTextOutlineWidth { get; set; } = 1;
+
+    /// <summary>
+    /// 矢量铭牌圆角半径占高度一半的比例（0 ~ 1，1 = 完全胶囊）
+    /// </summary>
+    public float PlateCornerRadius { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 矢量铭牌**底板**外描边粗细（1 ~ 6 px）
+    /// </summary>
+    public float PlateOutlineWidth { get; set; } = 2.0f;
+
+    /// <summary>
+    /// 矢量铭牌外描边内侧到内描边的间距（0 ~ 6 px）
+    /// </summary>
+    public float PlateOutlineGap { get; set; } = 2.0f;
+
+    /// <summary>
+    /// 矢量铭牌内描边粗细（0 ~ 4 px，0 = 不画）
+    /// </summary>
+    public float PlateInnerOutlineWidth { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 矢量铭牌主体填充色（Hex）
+    /// </summary>
+    public string PlateFillHex { get; set; } = "#FFFFFF";
+
+    /// <summary>
+    /// 矢量铭牌外描边色（Hex，淡粉）
+    /// </summary>
+    public string PlateOutlineHex { get; set; } = "#FFB6D5";
+
+    /// <summary>
+    /// 矢量铭牌内描边色（Hex，深粉）
+    /// </summary>
+    public string PlateInnerOutlineHex { get; set; } = "#FF7FA8";
+
+    /// <summary>
+    /// 矢量铭牌是否绘制左右猫爪装饰
+    /// </summary>
+    public bool PlateShowPaws { get; set; } = true;
+
+    /// <summary>
+    /// 矢量铭牌猫爪大小倍率（0.5 ~ 2.0）
+    /// </summary>
+    public float PlatePawScale { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 矢量铭牌猫爪颜色（Hex）
+    /// </summary>
+    public string PlatePawHex { get; set; } = "#FF8FB8";
 
     /// <summary>
     /// 更新时间戳（UTC 秒）

@@ -171,7 +171,7 @@ public static class CustomPlateRenderer
         float letterSpacing = float.IsFinite(profile.PlateLetterSpacing)
             ? Math.Clamp(profile.PlateLetterSpacing, -2f, 8f) * scale
             : 0f;
-        int outlinePx = Math.Clamp(profile.PlateOutlineWidth, 1, 3);
+        int outlinePx = Math.Clamp(profile.PlateTextOutlineWidth, 1, 3);
         float outlineOffset = outlinePx * scale;
 
         float offsetX = float.IsFinite(profile.PlateOffsetX) ? Math.Clamp(profile.PlateOffsetX, -200f, 200f) : 0f;
@@ -258,22 +258,30 @@ public static class CustomPlateRenderer
         Span<Vector2> poly = stackalloc Vector2[5];
         float time = EffectClock.ElapsedMs / 1000f;
 
-        // 底板：PlateStyle 决定用美术贴图还是程序化渐变。
+        // 底板：PlateStyle 决定用美术贴图(0)、程序化五边形渐变(1)还是纯矢量圆角胶囊(2)。
         float opacity = float.IsFinite(profile.PlateOpacity) ? Math.Clamp(profile.PlateOpacity, 0.2f, 1.0f) : 1.0f;
-        int plateStyle = profile.PlateStyle == 1 ? 1 : 0;
+        int plateStyle = Math.Clamp(profile.PlateStyle, 0, 2);
+        // 贴图主题要先有初值，编译器才能确认 out 变量在所有分支都被赋值
         PlateThemeInfo theme = PlateThemes[0];
         IDalamudTextureWrap? tex = null;
+        bool usingVector = plateStyle == 2;
         bool usingTexture = plateStyle == 0 && TryResolvePlateTexture(profile.PlateThemeId, out theme, out tex);
 
-        // 1. 边缘极淡底光（仅程序化模式）
-        if (!usingTexture)
+        // 1. 边缘极淡底光。
+        //    只在程序化五边形模式下画：贴图和矢量模式自带圆角/胶囊轮廓，
+        //    五边形底光和火焰轨迹跟轮廓对不上，会露出多余棱角。
+        if (!usingTexture && !usingVector)
         {
             BuildExpandedPolygon(geom, 3f * scale, poly);
             drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, 0.06f));
         }
 
         // 2. 底板本体
-        if (usingTexture)
+        if (usingVector)
+        {
+            DrawVectorPlate(drawList, geom, profile, scale, opacity);
+        }
+        else if (usingTexture)
         {
             DrawPlateTexture(drawList, geom, tex!, theme.LeftSlicePx, theme.RightSlicePx, opacity);
         }
@@ -288,8 +296,9 @@ public static class CustomPlateRenderer
             drawList.AddPolyline(ref poly[0], 5, borderCol, ImDrawFlags.Closed, MathF.Max(1f, 1.25f * scale));
         }
 
-        // 3. 边缘能量火焰（仅程序化模式）
-        if (!usingTexture)
+        // 3. 边缘能量火焰：沿轮廓流动 + 向外向上飘散。
+        //    同样只在程序化五边形模式画。
+        if (!usingTexture && !usingVector)
             DrawFlameEdge(drawList, geom, glowRgb, scale, time);
 
         // 4. 逐字符炫彩文字（复用 EffectRenderer.ComputePlateColors + 4 方向描边）
@@ -508,6 +517,129 @@ public static class CustomPlateRenderer
 
         tex = null;
         return false;
+    }
+
+    /// <summary>
+    /// 纯矢量铭牌绘制（PlateStyle = 2）：圆角胶囊主体 + 外描边 + 内描边 + 左右矢量猫爪。
+    /// 全程仅使用 ImGui 矢量图元（AddRectFilled / AddRect / AddCircleFilled），任意缩放均清晰无位图糊边。
+    /// </summary>
+    private static void DrawVectorPlate(
+        ImDrawListPtr dl,
+        in PlateGeometry g,
+        NameplateProfile profile,
+        float scale,
+        float opacity)
+    {
+        var pMin = new Vector2(g.XLeftTip, g.YTop);
+        var pMax = new Vector2(g.XRightTop, g.YBot);
+        float w = pMax.X - pMin.X;
+        float h = pMax.Y - pMin.Y;
+        if (!float.IsFinite(w) || !float.IsFinite(h) || w <= 2f || h <= 2f)
+            return;
+
+        float cornerRatio = float.IsFinite(profile.PlateCornerRadius)
+            ? Math.Clamp(profile.PlateCornerRadius, 0f, 1f)
+            : 1.0f;
+        float radius = MathF.Min(w, h) * 0.5f * cornerRatio;
+
+        float outerWidth = float.IsFinite(profile.PlateOutlineWidth)
+            ? Math.Clamp(profile.PlateOutlineWidth, 1f, 6f) * scale
+            : 2.0f * scale;
+        float gap = float.IsFinite(profile.PlateOutlineGap)
+            ? Math.Clamp(profile.PlateOutlineGap, 0f, 6f) * scale
+            : 2.0f * scale;
+        float innerWidth = float.IsFinite(profile.PlateInnerOutlineWidth)
+            ? Math.Clamp(profile.PlateInnerOutlineWidth, 0f, 4f) * scale
+            : 1.0f * scale;
+
+        var fillHex = string.IsNullOrWhiteSpace(profile.PlateFillHex) ? "#FFFFFF" : profile.PlateFillHex;
+        var outerHex = string.IsNullOrWhiteSpace(profile.PlateOutlineHex) ? "#FFB6D5" : profile.PlateOutlineHex;
+        var innerHex = string.IsNullOrWhiteSpace(profile.PlateInnerOutlineHex) ? "#FF7FA8" : profile.PlateInnerOutlineHex;
+
+        uint fillCol = ToImColor(ColorHelper.HexToVector3(fillHex), opacity);
+        uint outerCol = ToImColor(ColorHelper.HexToVector3(outerHex), opacity);
+        uint innerCol = ToImColor(ColorHelper.HexToVector3(innerHex), opacity);
+
+        // 1. 主体圆角矩形填充（ImGui rounding 会自动夹紧到 min(w,h)/2，且自带 AA）
+        dl.AddRectFilled(pMin, pMax, fillCol, radius, ImDrawFlags.RoundCornersAll);
+
+        // 2. 外描边（ImGui AddRect 描边以路径为中心向内外各展 thickness/2）
+        dl.AddRect(pMin, pMax, outerCol, radius, ImDrawFlags.RoundCornersAll, outerWidth);
+
+        // 3. 内描边：向内缩 (outerWidth/2 + gap + innerWidth/2)，保证内/外描边净间距精确等于 gap
+        float innerInset = outerWidth * 0.5f + gap + innerWidth * 0.5f;
+        if (innerWidth > 0.05f)
+        {
+            var innerMin = pMin + new Vector2(innerInset, innerInset);
+            var innerMax = pMax - new Vector2(innerInset, innerInset);
+            if (innerMax.X > innerMin.X + 2f && innerMax.Y > innerMin.Y + 2f)
+            {
+                float innerRadius = MathF.Max(0f, radius - innerInset);
+                dl.AddRect(innerMin, innerMax, innerCol, innerRadius, ImDrawFlags.RoundCornersAll, innerWidth);
+            }
+        }
+
+        // 4. 左右猫爪装饰（位于两端圆角安全区内，纯 AddCircleFilled 组合，不使用不存在的 AddEllipseFilled）
+        if (profile.PlateShowPaws)
+        {
+            float pawScale = float.IsFinite(profile.PlatePawScale)
+                ? Math.Clamp(profile.PlatePawScale, 0.5f, 2.0f)
+                : 1.0f;
+            float pawSize = h * 0.24f * pawScale;
+            var pawHex = string.IsNullOrWhiteSpace(profile.PlatePawHex) ? "#FF8FB8" : profile.PlatePawHex;
+            uint pawCol = ToImColor(ColorHelper.HexToVector3(pawHex), opacity);
+
+            // 放置在左右端盖中心（受总宽度限制避免挤压中间名字）
+            float endCapOffset = MathF.Min(w * 0.22f, MathF.Max(h * 0.52f, innerInset + pawSize * 1.15f));
+            var leftCenter = new Vector2(pMin.X + endCapOffset, g.YMid + pawSize * 0.12f);
+            var rightCenter = new Vector2(pMax.X - endCapOffset, g.YMid + pawSize * 0.12f);
+
+            if (rightCenter.X - leftCenter.X > pawSize * 2.2f)
+            {
+                DrawPaw(dl, leftCenter, pawSize, pawCol, -0.18f);
+                DrawPaw(dl, rightCenter, pawSize, pawCol, 0.18f);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 纯矢量猫爪：由 3 个重叠圆形近似圆润掌垫 + 上方弧形排列的 4 个圆形脚趾组成。
+    /// API 15 无 AddEllipseFilled，全程使用 AddCircleFilled（自带抗锯齿）。
+    /// </summary>
+    private static void DrawPaw(
+        ImDrawListPtr dl,
+        Vector2 center,
+        float size,
+        uint col,
+        float tiltRad = 0f)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(size) || size < 1.5f)
+            return;
+
+        float cos = MathF.Cos(tiltRad);
+        float sin = MathF.Sin(tiltRad);
+
+        Vector2 RotateOffset(float dx, float dy) =>
+            new(center.X + dx * cos - dy * sin, center.Y + dx * sin + dy * cos);
+
+        // 掌垫：中央主圆 + 左右下方两个圆瓣，拼出饱满的猫掌肉垫轮廓
+        dl.AddCircleFilled(RotateOffset(0f, size * 0.16f), size * 0.44f, col, 16);
+        dl.AddCircleFilled(RotateOffset(-size * 0.24f, size * 0.28f), size * 0.30f, col, 14);
+        dl.AddCircleFilled(RotateOffset(size * 0.24f, size * 0.28f), size * 0.30f, col, 14);
+
+        // 4 个脚趾：沿掌垫上方弧形分布（-54°, -18°, +18°, +54°）
+        ReadOnlySpan<float> toeAngles = [-0.94f, -0.32f, 0.32f, 0.94f];
+        float toeOrbitX = size * 0.80f;
+        float toeOrbitY = size * 0.72f;
+        float toeRadius = size * 0.21f;
+
+        for (int i = 0; i < toeAngles.Length; i++)
+        {
+            float a = toeAngles[i];
+            float dx = MathF.Sin(a) * toeOrbitX;
+            float dy = -MathF.Cos(a) * toeOrbitY;
+            dl.AddCircleFilled(RotateOffset(dx, dy), toeRadius, col, 12);
+        }
     }
 
     /// <summary>
