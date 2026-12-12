@@ -104,16 +104,26 @@ public sealed class PlateFontManager : IDisposable
 
         UserFontsDirectory = Path.Combine(pluginInterface.GetPluginConfigDirectory(), "fonts");
 
-        // 批量注册多个字体句柄时暂停自动重建，全部注册完毕后再统一触发一次图集构建
-        using (pluginInterface.UiBuilder.FontAtlas.SuppressAutoRebuild())
+        // 字体系统是「锦上添花」的功能：任何一步失败都只能降级，绝不能拖垮整个插件。
+        // 之前 BuildFontsOnNextFrame() 直接在构造函数里裸调，一旦 FontAtlas 时序不对就抛异常，
+        // 导致 Failed to create NameplateSync.Plugin、插件直接加载不出来。
+        try
         {
-            LoadBuiltinFonts();
-            LoadSystemFallbackFont();
-            RefreshUserFontsCore();
-        }
+            // 批量注册多个字体句柄时暂停自动重建，全部注册完毕后再统一触发一次图集构建
+            using (pluginInterface.UiBuilder.FontAtlas.SuppressAutoRebuild())
+            {
+                LoadBuiltinFonts();
+                LoadSystemFallbackFont();
+                RefreshUserFontsCore();
+            }
 
-        pluginInterface.UiBuilder.FontAtlas.BuildFontsOnNextFrame();
-        ScheduleStartupSummaryLog();
+            pluginInterface.UiBuilder.FontAtlas.BuildFontsOnNextFrame();
+            ScheduleStartupSummaryLog();
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "字体系统初始化失败，本次运行将只使用游戏默认字体。");
+        }
     }
 
     /// <summary>
