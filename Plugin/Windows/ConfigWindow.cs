@@ -446,7 +446,7 @@ public class ConfigWindow : Window
             var fontLabels = new string[fontOptions.Count];
             for (int i = 0; i < fontOptions.Count; i++)
             {
-                fontLabels[i] = fontOptions[i].Label;
+                fontLabels[i] = fontOptions[i].Label + plateFontManager.GetOptionStatusTag(fontOptions[i].Id);
                 if (string.Equals(fontOptions[i].Id, p.PlateFontId, StringComparison.OrdinalIgnoreCase))
                     fontIdx = i;
             }
@@ -498,6 +498,72 @@ public class ConfigWindow : Window
         }
         ImGui.SameLine();
         ImGui.TextDisabled("（内置斜体自带倾斜；非斜体/中文将用微错位模拟）");
+
+        if (ImGui.TreeNode("字体诊断"))
+        {
+            if (ImGui.SmallButton("重建字体图集"))
+            {
+                plateFontManager.RequestAtlasRebuild();
+            }
+            ImGui.SameLine();
+            ImGui.TextDisabled($"当前选中: {p.PlateFontId}");
+
+            var diags = plateFontManager.GetDiagnostics();
+            if (ImGui.BeginTable("##FontDiagTable", 5,
+                    ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+            {
+                ImGui.TableSetupColumn("字体 ID", ImGuiTableColumnFlags.WidthStretch, 1.8f);
+                ImGui.TableSetupColumn("状态", ImGuiTableColumnFlags.WidthFixed, 54f);
+                ImGui.TableSetupColumn("ABC", ImGuiTableColumnFlags.WidthFixed, 34f);
+                ImGui.TableSetupColumn("珊瑚", ImGuiTableColumnFlags.WidthFixed, 34f);
+                ImGui.TableSetupColumn("详情/异常", ImGuiTableColumnFlags.WidthStretch, 1.6f);
+                ImGui.TableHeadersRow();
+
+                foreach (var d in diags)
+                {
+                    ImGui.TableNextRow();
+
+                    ImGui.TableSetColumnIndex(0);
+                    ImGui.TextUnformatted(d.Id);
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip(d.Label);
+
+                    ImGui.TableSetColumnIndex(1);
+                    if (d.LoadExceptionMessage != null)
+                        ImGui.TextColored(new Vector4(1f, 0.4f, 0.4f, 1f), "失败");
+                    else if (d.Available && d.TryLockOk && !d.ImFontIsNull && d.ImFontIsLoaded)
+                        ImGui.TextColored(new Vector4(0.4f, 0.95f, 0.5f, 1f), "就绪");
+                    else
+                        ImGui.TextColored(new Vector4(1f, 0.8f, 0.35f, 1f), "未就绪");
+
+                    ImGui.TableSetColumnIndex(2);
+                    ImGui.TextColored(
+                        d.CanRenderAscii ? new Vector4(0.4f, 0.95f, 0.5f, 1f) : new Vector4(0.65f, 0.65f, 0.65f, 1f),
+                        d.CanRenderAscii ? "✓" : "✗");
+
+                    ImGui.TableSetColumnIndex(3);
+                    ImGui.TextColored(
+                        d.CanRenderCjk ? new Vector4(0.4f, 0.95f, 0.5f, 1f) : new Vector4(0.65f, 0.65f, 0.65f, 1f),
+                        d.CanRenderCjk ? "✓" : "✗");
+
+                    ImGui.TableSetColumnIndex(4);
+                    if (d.LoadExceptionMessage != null)
+                    {
+                        ImGui.TextColored(new Vector4(1f, 0.55f, 0.55f, 1f), d.LoadExceptionMessage);
+                        if (ImGui.IsItemHovered())
+                            ImGui.SetTooltip(d.LoadExceptionMessage);
+                    }
+                    else
+                    {
+                        ImGui.TextDisabled($"Avail={d.Available} Lock={d.TryLockOk} Loaded={d.ImFontIsLoaded}");
+                    }
+                }
+
+                ImGui.EndTable();
+            }
+
+            ImGui.TreePop();
+        }
 
         ImGui.PopID();
     }
