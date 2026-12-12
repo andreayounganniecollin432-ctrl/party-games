@@ -149,6 +149,32 @@ public class NameplateProfile
     public float EdgeStrength { get; set; } = 0.6f;
 
     /// <summary>
+    /// 主色模式：0 = 跟随特效炫彩（现状）；1 = 固定颜色
+    /// </summary>
+    public int FillMode { get; set; } = 0;
+
+    /// <summary>
+    /// FillMode = 1 时使用的主色 (Hex, 如 #FFFFFF)
+    /// </summary>
+    public string FillColorHex { get; set; } = "#FFFFFF";
+
+    /// <summary>
+    /// 描边模式：0 = 跟随主色（现状，edge = fg * intensity）；
+    ///          1 = 固定颜色；2 = 独立炫彩（描边自己按特效流动，速度可不同）
+    /// </summary>
+    public int EdgeMode { get; set; } = 0;
+
+    /// <summary>
+    /// EdgeMode = 1 时使用的描边色 (Hex, 如 #3A1C2E)
+    /// </summary>
+    public string EdgeColorHex { get; set; } = "#3A1C2E";
+
+    /// <summary>
+    /// 描边强度倍率 0.2 ~ 1.5（EdgeMode = 0 时作为 fg 的乘数；EdgeMode = 1/2 时作为亮度缩放）
+    /// </summary>
+    public float EdgeIntensity { get; set; } = 0.45f;
+
+    /// <summary>
     /// 更新时间戳（UTC 秒）
     /// </summary>
     public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

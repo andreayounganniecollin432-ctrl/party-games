@@ -46,6 +46,19 @@ public static class EffectPanel
         "光晕",
     ];
 
+    private static readonly string[] FillModeNames =
+    [
+        "炫彩",
+        "固定颜色",
+    ];
+
+    private static readonly string[] EdgeModeNames =
+    [
+        "跟随主色",
+        "固定颜色",
+        "独立炫彩",
+    ];
+
     private static readonly string[] PresetLabels = BuildPresetLabels();
 
     private static string[] BuildPresetLabels()
@@ -138,6 +151,8 @@ public static class EffectPanel
         var speed = p.FlowSpeed;
         if (ImGui.SliderFloat("速度", ref speed, 0.2f, 3.0f, "%.1fx"))
             p.FlowSpeed = speed;
+
+        DrawFillAndEdgeControls(p);
 
         // ---------------------------------------------------------- 预设
         if (PalettePresets.AllVariants.Count > 0)
@@ -325,5 +340,41 @@ public static class EffectPanel
             pos = index / (float)Math.Max(1, total - 1);
 
         return (hex, pos);
+    }
+
+    // ---------------------------------------------------------------- 主色与描边模式
+
+    private static void DrawFillAndEdgeControls(NameplateProfile p)
+    {
+        int fillMode = EffectRenderer.NormalizeFillMode(p.FillMode);
+        if (ImGui.Combo("主色", ref fillMode, FillModeNames, FillModeNames.Length))
+            p.FillMode = fillMode;
+
+        if (fillMode == 1)
+        {
+            var fillHex = EffectRenderer.NormalizeHexOrDefault(p.FillColorHex, "#FFFFFF");
+            var fillCol = ColorHelper.HexToVector3(fillHex);
+            if (ImGui.ColorEdit3("固定主色", ref fillCol))
+                p.FillColorHex = ColorHelper.Vector3ToHex(fillCol);
+        }
+
+        int edgeMode = EffectRenderer.NormalizeEdgeMode(p.EdgeMode);
+        if (ImGui.Combo("描边", ref edgeMode, EdgeModeNames, EdgeModeNames.Length))
+            p.EdgeMode = edgeMode;
+
+        if (edgeMode == 1)
+        {
+            var edgeHex = EffectRenderer.NormalizeHexOrDefault(p.EdgeColorHex, "#3A1C2E");
+            var edgeCol = ColorHelper.HexToVector3(edgeHex);
+            if (ImGui.ColorEdit3("固定描边色", ref edgeCol))
+                p.EdgeColorHex = ColorHelper.Vector3ToHex(edgeCol);
+        }
+
+        if (edgeMode != 2)
+        {
+            var edgeIntensity = EffectRenderer.NormalizeEdgeIntensity(p.EdgeIntensity);
+            if (ImGui.SliderFloat("描边强度", ref edgeIntensity, 0.2f, 1.5f, "%.2fx"))
+                p.EdgeIntensity = Math.Clamp(edgeIntensity, 0.2f, 1.5f);
+        }
     }
 }

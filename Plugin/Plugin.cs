@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
 using Dalamud.Game.Command;
 using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Windowing;
@@ -59,6 +61,7 @@ public sealed class Plugin : IDalamudPlugin
         var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
         italicPlateFontHandle = TryCreateItalicPlateFontHandle(pluginInterface, log);
         stickerManager = new StickerManager(textureProvider, log, assemblyDir);
+        LoadPlateTexture(textureProvider, log);
         syncClient = new SyncClient(config, log);
         nameplateService = new NameplateService(
             namePlateGui, objectTable, clientState, gameGui,
@@ -130,6 +133,35 @@ public sealed class Plugin : IDalamudPlugin
     /// <summary>强制刷新一次名牌，让设置改动立即生效（否则静止时可能等到下次更新才看到）。</summary>
     public void RequestNamePlateRedraw() => namePlateGui.RequestRedraw();
 
+    /// <summary>
+    /// 加载内置的自定义铭牌底板贴图（美术素材，见 assets/plate-default.png）。
+    /// 加载失败时 CustomPlateRenderer 会自动回退到程序化多边形绘制。
+    /// </summary>
+    private static void LoadPlateTexture(ITextureProvider textureProvider, IPluginLog log)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var stream = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("plate-default.png");
+                if (stream == null)
+                {
+                    log.Warning("未找到内置铭牌底板贴图 plate-default.png，回退到程序化绘制。");
+                    return;
+                }
+
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                CustomPlateRenderer.PlateTexture = await textureProvider.CreateFromImageAsync(ms.ToArray());
+            }
+            catch (Exception ex)
+            {
+                log.Warning($"加载铭牌底板贴图失败，回退到程序化绘制: {ex.Message}");
+            }
+        });
+    }
+
     public void RequestNameplateRedraw()
     {
         namePlateGui.RequestRedraw();
@@ -182,5 +214,8 @@ public sealed class Plugin : IDalamudPlugin
         syncClient.Dispose();
         stickerManager.Dispose();
         italicPlateFontHandle?.Dispose();
+
+        CustomPlateRenderer.PlateTexture?.Dispose();
+        CustomPlateRenderer.PlateTexture = null;
     }
 }

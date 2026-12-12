@@ -4,6 +4,7 @@ using System.Text;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.ManagedFontAtlas;
+using Dalamud.Interface.Textures.TextureWraps;
 using NameplateSync.Models;
 using NameplateSync.Services;
 
@@ -123,13 +124,22 @@ public static class CustomPlateRenderer
         BuildExpandedPolygon(geom, 3f * scale, poly);
         drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, 0.06f));
 
-        // 2. 底板（先铺底防抗锯齿接缝透底，再按 12 条横向梯形/三角分段填充起点->终点渐变）
-        BuildExpandedPolygon(geom, 0f, poly);
-        drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(Vector3.Lerp(startRgb, endRgb, 0.5f), BackingAlpha));
-        DrawGradientPlateBody(drawList, geom, startRgb, endRgb);
+        // 2. 底板：优先用美术贴图（金属边 + 渐变 + 面板线都在图里），
+        //    没有贴图时回退到程序化多边形，保证任何情况下都有底板。
+        if (PlateTexture is { } plateTex)
+        {
+            DrawPlateTexture(drawList, geom, plateTex);
+        }
+        else
+        {
+            BuildExpandedPolygon(geom, 0f, poly);
+            drawList.AddConvexPolyFilled(ref poly[0], 5,
+                ToImColor(Vector3.Lerp(startRgb, endRgb, 0.5f), BackingAlpha));
+            DrawGradientPlateBody(drawList, geom, startRgb, endRgb);
 
-        var borderCol = ToImColor(Vector3.Lerp(glowRgb, Vector3.One, 0.4f), 0.78f);
-        drawList.AddPolyline(ref poly[0], 5, borderCol, ImDrawFlags.Closed, MathF.Max(1f, 1.25f * scale));
+            var borderCol = ToImColor(Vector3.Lerp(glowRgb, Vector3.One, 0.4f), 0.78f);
+            drawList.AddPolyline(ref poly[0], 5, borderCol, ImDrawFlags.Closed, MathF.Max(1f, 1.25f * scale));
+        }
 
         // 3. 边缘能量火焰：沿轮廓流动 + 向外向上飘散。
         //    必须画在底板之后，否则出生点会被底板盖住。
@@ -207,6 +217,25 @@ public static class CustomPlateRenderer
         dst[2] = new Vector2(xRightTop, yTop);
         dst[3] = new Vector2(xRightBot, yBot);
         dst[4] = new Vector2(xLeftShoulder, yBot);
+    }
+
+    /// <summary>
+    /// 底板美术贴图（由 Plugin 初始化时注入）。为空时回退到程序化多边形绘制。
+    /// 贴图自带金属边、渐变和内发光，所以贴图模式下不再画多边形底与边框。
+    /// </summary>
+    public static IDalamudTextureWrap? PlateTexture { get; set; }
+
+    private static void DrawPlateTexture(ImDrawListPtr dl, in PlateGeometry g, IDalamudTextureWrap tex)
+    {
+        float w = g.XRightTop - g.XLeftTip;
+        float h = g.YBot - g.YTop;
+        if (w <= 1f || h <= 1f)
+            return;
+
+        var pMin = new Vector2(g.XLeftTip, g.YTop);
+        var pMax = new Vector2(g.XLeftTip + w, g.YTop + h);
+
+        dl.AddImage(tex.Handle, pMin, pMax, new Vector2(0f, 0f), new Vector2(1f, 1f));
     }
 
     /// <summary>

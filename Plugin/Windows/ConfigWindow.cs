@@ -222,6 +222,8 @@ public class ConfigWindow : Window
             p.Enabled, p.CustomName, p.UseGradient, p.FlowMode, p.FlowSpeed,
             p.EffectId, p.PaletteId ?? string.Empty,
             p.CustomPaletteHexes is { Length: > 0 } ? string.Join(',', p.CustomPaletteHexes) : string.Empty,
+            p.FillMode, p.FillColorHex ?? string.Empty,
+            p.EdgeMode, p.EdgeColorHex ?? string.Empty, p.EdgeIntensity,
             p.ParticleKindId,
             p.ParticleScale, p.ParticleFollowPalette, p.EdgeStrength,
             p.EnableFancyFx, p.SparkleCount,
@@ -367,6 +369,7 @@ public class ConfigWindow : Window
             config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
         }
         plugin.SaveConfig();
+        plugin.RequestNameplateRedraw();
         _ = syncClient.PublishProfileAsync(config.MyProfile);
     }
 }
