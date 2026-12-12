@@ -103,6 +103,17 @@ public static class PalettePresets
         if (profile.EffectId < 0)
             profile.Migrate();
 
+        return ResolveForEffect(profile, EffectRenderer.NormalizeEffect(profile.EffectId));
+    }
+
+    /// <summary>
+    /// 按指定特效解析色带（供特效卡片预览使用：即使当前选中「纯色」，其他渐变/动态卡片也能展示两色效果）。
+    /// </summary>
+    public static Palette ResolveForEffect(NameplateProfile profile, TextEffect effect)
+    {
+        if (profile.EffectId < 0)
+            profile.Migrate();
+
         if (profile.CustomPaletteHexes is { Length: > 0 } custom)
         {
             if (TryGetCachedCustom(custom, out var cachedCustom))
@@ -123,7 +134,6 @@ public static class PalettePresets
         string startHex = string.IsNullOrWhiteSpace(profile.StartColorHex) ? "#FF9EBB" : profile.StartColorHex;
         string endHex = string.IsNullOrWhiteSpace(profile.EndColorHex) ? "#9ED8FF" : profile.EndColorHex;
 
-        var effect = EffectRenderer.NormalizeEffect(profile.EffectId);
         byte mode = effect switch
         {
             TextEffect.Static => 0,

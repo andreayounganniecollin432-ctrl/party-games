@@ -258,6 +258,24 @@ public static class EffectRenderer
     }
 
     /// <summary>
+    /// 供 UI 卡片预览色带调用：按指定特效算法与当前 EffectClock 采样第 index/totalSamples 个点的 RGB（0~1）。
+    /// </summary>
+    public static Vector3 SampleEffectColor(
+        TextEffect effect,
+        int index,
+        int totalSamples,
+        float speed,
+        Palette palette)
+    {
+        int safeTotal = Math.Max(1, totalSamples);
+        float safeSpeed = float.IsFinite(speed) ? Math.Clamp(speed, 0.1f, 5.0f) : 1.0f;
+        var rgb = SampleEffect(effect, index, safeTotal, EffectClock.Seconds, safeSpeed, palette);
+        if (!float.IsFinite(rgb.X) || !float.IsFinite(rgb.Y) || !float.IsFinite(rgb.Z))
+            return Vector3.One;
+        return Vector3.Clamp(rgb, Vector3.Zero, Vector3.One);
+    }
+
+    /// <summary>
     /// 按特效算法采样单个字符的 RGB（0~1）。
     /// 主色阶段与独立炫彩描边阶段共用同一套逻辑，避免两套算法漂移。
     /// </summary>

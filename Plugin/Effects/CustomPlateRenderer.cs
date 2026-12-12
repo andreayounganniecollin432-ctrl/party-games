@@ -7,6 +7,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Plugin.Services;
 using NameplateSync.Models;
 using NameplateSync.Services;
 
@@ -41,6 +42,13 @@ public static class CustomPlateRenderer
     private static readonly object TextureLock = new();
     private static volatile bool texturesDisposed;
 
+    /// <summary>由 Plugin 注入的日志接口，用于在 ImGui 绘制回调内兜底记录异常与诊断信息。</summary>
+    public static IPluginLog? Log { get; set; }
+
+    private static long lastWarningLogMs = long.MinValue;
+    private static long lastDiagLogMs = long.MinValue;
+    private static string lastDiagSignature = string.Empty;
+
     private const int LeftBevelStrips = 2;
     private const int BodyStrips = 8;
     private const int RightSlantStrips = 2;
@@ -57,7 +65,7 @@ public static class CustomPlateRenderer
     private enum TextRenderMode
     {
         SystemItalic,
-        StaggeredFallback,
+        DefaultFontWholeString,
         BasicDefault,
     }
 
@@ -75,6 +83,7 @@ public static class CustomPlateRenderer
 
     /// <summary>
     /// 在指定屏幕锚点绘制自定义铭牌。
+    /// 全体包 try/catch，任何异常只记日志并跳过本帧，绝不向 ImGui 绘制回调泄漏。
     /// </summary>
     public static unsafe void Draw(
         ImDrawListPtr drawList,
@@ -84,7 +93,32 @@ public static class CustomPlateRenderer
         IFontHandle? italicFontHandle,
         float nativeHalfWidth = 0f)
     {
-        if (profile == null
+        try
+        {
+            DrawCore(drawList, anchorScreenPos, displayName, profile, italicFontHandle, nativeHalfWidth);
+        }
+        catch (Exception ex)
+        {
+            long nowMs = EffectClock.ElapsedMs;
+            if (nowMs - lastWarningLogMs >= 3000 || lastWarningLogMs == long.MinValue)
+            {
+                lastWarningLogMs = nowMs;
+                Log?.Warning(ex,
+                    $"[CustomPlateRenderer] 绘制自定义铭牌异常，已跳过本帧 (name='{displayName}', anchor=({anchorScreenPos.X:F1},{anchorScreenPos.Y:F1})): {ex.Message}");
+            }
+        }
+    }
+
+    private static unsafe void DrawCore(
+        ImDrawListPtr drawList,
+        Vector2 anchorScreenPos,
+        string displayName,
+        NameplateProfile profile,
+        IFontHandle? italicFontHandle,
+        float nativeHalfWidth)
+    {
+        if (drawList.IsNull
+            || profile == null
             || string.IsNullOrWhiteSpace(displayName)
             || !float.IsFinite(anchorScreenPos.X)
             || !float.IsFinite(anchorScreenPos.Y))
@@ -92,10 +126,23 @@ public static class CustomPlateRenderer
             return;
         }
 
+        // 超长名字保护：避免极端长度导致顶点数/几何尺寸异常
+        const int MaxDisplayRunes = 24;
+        displayName = TruncateRunes(displayName, MaxDisplayRunes);
+        int runeCount = CountRunes(displayName);
+        if (runeCount <= 0)
+            return;
+
         float scale = float.IsFinite(profile.PlateScale) ? Math.Clamp(profile.PlateScale, 0.6f, 1.6f) : 1.0f;
         float offsetX = float.IsFinite(profile.PlateOffsetX) ? Math.Clamp(profile.PlateOffsetX, -200f, 200f) : 0f;
         float offsetY = float.IsFinite(profile.PlateOffsetY) ? Math.Clamp(profile.PlateOffsetY, -200f, 200f) : 0f;
         var center = anchorScreenPos + new Vector2(offsetX, offsetY);
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y))
+            return;
+
+        float safeNativeHalfWidth = float.IsFinite(nativeHalfWidth)
+            ? Math.Clamp(nativeHalfWidth, 0f, 400f)
+            : 0f;
 
         var startHex = string.IsNullOrWhiteSpace(profile.PlateStartHex) ? "#D63BFF" : profile.PlateStartHex;
         var endHex = string.IsNullOrWhiteSpace(profile.PlateEndHex) ? "#7B2CBF" : profile.PlateEndHex;
@@ -106,13 +153,17 @@ public static class CustomPlateRenderer
         var glowRgb = ColorHelper.HexToVector3(glowHex);
         var textRgb = ResolveStaticTextColor(profile, startRgb);
 
-        float baseFontSize = UiBuilder.DefaultFontSizePx > 1f ? UiBuilder.DefaultFontSizePx : 17f;
+        float baseFontSize = float.IsFinite(UiBuilder.DefaultFontSizePx) && UiBuilder.DefaultFontSizePx > 1f
+            ? UiBuilder.DefaultFontSizePx
+            : 17f;
         float fontSize = Math.Clamp(baseFontSize * 1.05f * scale, 10f, 40f);
 
         using var lockedItalic = italicFontHandle is { Available: true, LoadException: null }
             ? italicFontHandle.TryLock(out _)
             : null;
 
+        // 在测量尺寸之前先通过 CanRenderAllRunes 校验字形完整性；
+        // 只要目标字体缺字形（如中文/emoji），直接回退，绝不走逐字符绘制。
         ImFontPtr textFont = default;
         TextRenderMode mode;
         if (lockedItalic != null
@@ -123,18 +174,22 @@ public static class CustomPlateRenderer
             textFont = lockedItalic.ImFont;
             mode = TextRenderMode.SystemItalic;
         }
-        else if (!UiBuilder.DefaultFont.IsNull && UiBuilder.DefaultFont.IsLoaded())
+        else if (!UiBuilder.DefaultFont.IsNull
+            && UiBuilder.DefaultFont.IsLoaded()
+            && CanRenderAllRunes(UiBuilder.DefaultFont, displayName))
         {
             textFont = UiBuilder.DefaultFont;
-            mode = TextRenderMode.StaggeredFallback;
+            mode = TextRenderMode.DefaultFontWholeString;
         }
         else
         {
             var currentFont = ImGui.GetFont();
-            if (!currentFont.IsNull && currentFont.IsLoaded())
+            if (!currentFont.IsNull
+                && currentFont.IsLoaded()
+                && CanRenderAllRunes(currentFont, displayName))
             {
                 textFont = currentFont;
-                mode = TextRenderMode.StaggeredFallback;
+                mode = TextRenderMode.DefaultFontWholeString;
             }
             else
             {
@@ -142,8 +197,16 @@ public static class CustomPlateRenderer
             }
         }
 
-        var (textSize, runeCount) = MeasureDisplayText(mode, textFont, fontSize, displayName);
-        var geom = ComputeGeometry(center, textSize, scale, nativeHalfWidth);
+        var (textSize, effectiveMode) = MeasureDisplayText(mode, textFont, fontSize, displayName, runeCount);
+        mode = effectiveMode;
+        if (mode == TextRenderMode.BasicDefault)
+            textFont = default;
+
+        LogDiagnosticEntry(displayName, runeCount, textSize, anchorScreenPos, fontSize, mode);
+
+        var geom = ComputeGeometry(center, textSize, scale, fontSize, safeNativeHalfWidth);
+        if (!IsValidGeometry(in geom))
+            return;
 
         Span<Vector2> poly = stackalloc Vector2[5];
         float time = EffectClock.ElapsedMs / 1000f;
@@ -188,25 +251,69 @@ public static class CustomPlateRenderer
         if (!usingTexture)
             DrawFlameEdge(drawList, geom, glowRgb, scale, time);
 
-        // 3. 斜体名字（带 1px 深色投影，保证在紫粉底板上清晰可读）
+        // 4. 整串绘制名字（带投影，放弃逐字符 AddText 避免中文/缺字形崩溃）
         var textOrigin = new Vector2(center.X - textSize.X * 0.5f, center.Y - textSize.Y * 0.5f);
-        var shadowOffset = new Vector2(1.2f * scale, 1.2f * scale);
+        if (!float.IsFinite(textOrigin.X) || !float.IsFinite(textOrigin.Y))
+            return;
+
+        // 非原生斜体字体时略微拉大横向阴影偏移，用整串阴影营造立体感
+        var shadowOffset = mode == TextRenderMode.SystemItalic
+            ? new Vector2(1.2f * scale, 1.2f * scale)
+            : new Vector2(1.6f * scale, 1.2f * scale);
         uint textCol = ToImColor(textRgb, 1.0f);
         const uint shadowCol = 0xCC12061E;
 
-        DrawStyledText(drawList, mode, textFont, fontSize, scale, displayName, runeCount, textOrigin, shadowOffset, textCol, shadowCol);
+        DrawStyledText(drawList, mode, textFont, fontSize, displayName, textOrigin, shadowOffset, textCol, shadowCol);
     }
 
-    private static PlateGeometry ComputeGeometry(Vector2 center, Vector2 textSize, float scale, float nativeHalfWidth = 0f)
+    private static void LogDiagnosticEntry(
+        string displayName,
+        int runeCount,
+        Vector2 textSize,
+        Vector2 anchor,
+        float fontSize,
+        TextRenderMode mode)
     {
-        float minContentW = 48f * scale;
-        float padX = 14f * scale;
-        float padY = 5f * scale;
-        float bodyH = MathF.Max(textSize.Y + padY * 2f, 26f * scale);
+        if (Log == null)
+            return;
+
+        long nowMs = EffectClock.ElapsedMs;
+        string signature = $"{displayName}|{runeCount}|{mode}|{fontSize:F1}";
+        if (signature == lastDiagSignature && nowMs - lastDiagLogMs < 5000)
+            return;
+
+        lastDiagSignature = signature;
+        lastDiagLogMs = nowMs;
+        Log.Debug(
+            $"[CustomPlateRenderer] Draw: name='{displayName}', runes={runeCount}, textSize=({textSize.X:F1},{textSize.Y:F1}), anchor=({anchor.X:F1},{anchor.Y:F1}), fontSize={fontSize:F1}, mode={mode}");
+    }
+
+    private static PlateGeometry ComputeGeometry(
+        Vector2 center,
+        Vector2 textSize,
+        float scale,
+        float fontSize,
+        float nativeHalfWidth = 0f)
+    {
+        float safeScale = float.IsFinite(scale) ? Math.Clamp(scale, 0.6f, 1.6f) : 1.0f;
+        float safeTextW = float.IsFinite(textSize.X) && textSize.X > 0f
+            ? Math.Clamp(textSize.X, 1f, 1200f)
+            : fontSize;
+        float safeTextH = float.IsFinite(textSize.Y) && textSize.Y > 0f
+            ? Math.Clamp(textSize.Y, 8f, 120f)
+            : fontSize;
+        float safeNativeW = float.IsFinite(nativeHalfWidth) && nativeHalfWidth > 0f
+            ? Math.Clamp(nativeHalfWidth * 2.1f, 0f, 840f)
+            : 0f;
+
+        float minContentW = 48f * safeScale;
+        float padX = 14f * safeScale;
+        float padY = 5f * safeScale;
+        float bodyH = MathF.Max(safeTextH + padY * 2f, 26f * safeScale);
         float halfH = bodyH * 0.5f;
         float leftBevel = halfH * 0.85f;
         float rightSlant = halfH * 0.85f;
-        float contentW = MathF.Max(textSize.X, MathF.Max(minContentW, nativeHalfWidth * 2.1f));
+        float contentW = MathF.Max(safeTextW, MathF.Max(minContentW, safeNativeW));
 
         float xLeftShoulder = center.X - contentW * 0.5f - padX * 0.65f;
         float xLeftTip = xLeftShoulder - leftBevel;
@@ -228,12 +335,28 @@ public static class CustomPlateRenderer
             rightSlant);
     }
 
+    private static bool IsValidGeometry(in PlateGeometry g)
+    {
+        return float.IsFinite(g.XLeftTip)
+            && float.IsFinite(g.XLeftShoulder)
+            && float.IsFinite(g.XRightBot)
+            && float.IsFinite(g.XRightTop)
+            && float.IsFinite(g.YTop)
+            && float.IsFinite(g.YBot)
+            && float.IsFinite(g.YMid)
+            && float.IsFinite(g.HalfH)
+            && g.HalfH >= 1f
+            && g.XRightTop > g.XLeftTip + 1f
+            && g.YBot > g.YTop + 1f;
+    }
+
     /// <summary>
     /// 按法线方向等距外扩五边形（左尖角 + 右斜切），保证各层外发光保持精确的尖角与斜边角度。
     /// </summary>
     private static void BuildExpandedPolygon(in PlateGeometry g, float expand, Span<Vector2> dst)
     {
-        if (expand <= 0.001f)
+        float bodyH = g.HalfH * 2f;
+        if (expand <= 0.001f || g.HalfH <= 0.001f || bodyH <= 0.001f)
         {
             dst[0] = new Vector2(g.XLeftTip, g.YMid);
             dst[1] = new Vector2(g.XLeftShoulder, g.YTop);
@@ -243,7 +366,6 @@ public static class CustomPlateRenderer
             return;
         }
 
-        float bodyH = g.HalfH * 2f;
         float leftEdgeLen = MathF.Sqrt(g.LeftBevel * g.LeftBevel + g.HalfH * g.HalfH);
         float rightEdgeLen = MathF.Sqrt(g.RightSlant * g.RightSlant + bodyH * bodyH);
 
@@ -580,39 +702,82 @@ public static class CustomPlateRenderer
         return g.YBot;
     }
 
-    private static (Vector2 Size, int RuneCount) MeasureDisplayText(
+    /// <summary>
+    /// 按 Rune 截断字符串（不会把 emoji 的代理对拆坏）。
+    /// </summary>
+    private static string TruncateRunes(string text, int maxRunes)
+    {
+        int count = 0;
+        foreach (var _ in text.EnumerateRunes())
+        {
+            count++;
+            if (count > maxRunes)
+                break;
+        }
+
+        if (count <= maxRunes)
+            return text;
+
+        int utf16Index = 0;
+        count = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            count++;
+            if (count > maxRunes)
+                break;
+            utf16Index += rune.Utf16SequenceLength;
+        }
+
+        return text[..utf16Index];
+    }
+
+    private static int CountRunes(string text)
+    {
+        int count = 0;
+        foreach (var _ in text.EnumerateRunes())
+            count++;
+        return count;
+    }
+
+    private static bool IsValidTextSize(Vector2 size)
+        => float.IsFinite(size.X) && float.IsFinite(size.Y) && size.X > 0.5f && size.Y > 0.5f;
+
+    private static (Vector2 Size, TextRenderMode EffectiveMode) MeasureDisplayText(
         TextRenderMode mode,
         ImFontPtr font,
         float fontSize,
-        string displayName)
+        string displayName,
+        int runeCount)
     {
-        if (mode == TextRenderMode.SystemItalic)
+        if (mode is TextRenderMode.SystemItalic or TextRenderMode.DefaultFontWholeString)
         {
-            var size = ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, displayName, out _);
-            return (size, 0);
+            if (!font.IsNull && font.IsLoaded())
+            {
+                var size = ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, displayName, out _);
+                if (IsValidTextSize(size))
+                {
+                    return (
+                        new Vector2(Math.Clamp(size.X, 1f, 1200f), Math.Clamp(size.Y, 8f, 120f)),
+                        mode);
+                }
+            }
+
+            // 目标字体测出 0 或非有限值时，回退到默认字体
+            mode = TextRenderMode.BasicDefault;
         }
 
-        if (mode == TextRenderMode.BasicDefault)
+        var defaultSize = ImGui.CalcTextSize(displayName);
+        if (IsValidTextSize(defaultSize))
         {
-            return (ImGui.CalcTextSize(displayName), 0);
+            return (
+                new Vector2(Math.Clamp(defaultSize.X, 1f, 1200f), Math.Clamp(defaultSize.Y, 8f, 120f)),
+                TextRenderMode.BasicDefault);
         }
 
-        float totalW = 0f;
-        float maxH = 0f;
-        int count = 0;
-        Span<byte> utf8 = stackalloc byte[4];
-
-        foreach (var rune in displayName.EnumerateRunes())
-        {
-            int len = rune.EncodeToUtf8(utf8);
-            var runeSize = ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, (ReadOnlySpan<byte>)utf8[..len], out _);
-            totalW += runeSize.X;
-            if (runeSize.Y > maxH)
-                maxH = runeSize.Y;
-            count++;
-        }
-
-        return (new Vector2(totalW, maxH), count);
+        // 极端兜底：即使默认字体也返回异常尺寸，合成有限安全尺寸防止后续几何 NaN
+        float fallbackW = Math.Clamp(Math.Max(1, runeCount) * fontSize * 0.65f, fontSize, 800f);
+        float fallbackH = Math.Clamp(fontSize, 10f, 60f);
+        return (new Vector2(fallbackW, fallbackH), TextRenderMode.BasicDefault);
     }
 
     private static void DrawStyledText(
@@ -620,61 +785,45 @@ public static class CustomPlateRenderer
         TextRenderMode mode,
         ImFontPtr font,
         float fontSize,
-        float scale,
         string displayName,
-        int runeCount,
         Vector2 origin,
         Vector2 shadowOffset,
         uint textCol,
         uint shadowCol)
     {
-        switch (mode)
+        if ((mode is TextRenderMode.SystemItalic or TextRenderMode.DefaultFontWholeString)
+            && !font.IsNull
+            && font.IsLoaded())
         {
-            case TextRenderMode.SystemItalic:
-                drawList.AddText(font, fontSize, origin + shadowOffset, shadowCol, displayName);
-                drawList.AddText(font, fontSize, origin, textCol, displayName);
-                break;
-
-            case TextRenderMode.StaggeredFallback:
-            {
-                // 逐字符垂直微错位（每字符 -0.25px * scale），整体补偿半程高度保持居中
-                float baseY = origin.Y + 0.125f * scale * Math.Max(0, runeCount - 1);
-                float curX = origin.X;
-                int index = 0;
-                Span<byte> utf8 = stackalloc byte[4];
-
-                foreach (var rune in displayName.EnumerateRunes())
-                {
-                    int len = rune.EncodeToUtf8(utf8);
-                    ReadOnlySpan<byte> slice = utf8[..len];
-                    var charPos = new Vector2(curX, baseY - 0.25f * scale * index);
-
-                    drawList.AddText(font, fontSize, charPos + shadowOffset, shadowCol, slice);
-                    drawList.AddText(font, fontSize, charPos, textCol, slice);
-
-                    curX += ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, slice, out _).X;
-                    index++;
-                }
-                break;
-            }
-
-            default:
-                drawList.AddText(origin + shadowOffset, shadowCol, displayName);
-                drawList.AddText(origin, textCol, displayName);
-                break;
+            drawList.AddText(font, fontSize, origin + shadowOffset, shadowCol, displayName);
+            drawList.AddText(font, fontSize, origin, textCol, displayName);
+            return;
         }
+
+        drawList.AddText(origin + shadowOffset, shadowCol, displayName);
+        drawList.AddText(origin, textCol, displayName);
     }
 
     private static unsafe bool CanRenderAllRunes(ImFontPtr font, string text)
     {
-        foreach (var rune in text.EnumerateRunes())
+        if (font.IsNull || !font.IsLoaded())
+            return false;
+
+        try
         {
-            if (!rune.IsBmp)
-                return false;
-            if (font.FindGlyphNoFallback((ushort)rune.Value) == null)
-                return false;
+            foreach (var rune in text.EnumerateRunes())
+            {
+                if (!rune.IsBmp)
+                    return false;
+                if (font.FindGlyphNoFallback((ushort)rune.Value) == null)
+                    return false;
+            }
+            return true;
         }
-        return true;
+        catch
+        {
+            return false;
+        }
     }
 
     private static Vector3 ResolveStaticTextColor(NameplateProfile? profile, Vector3 fallbackRgb)
