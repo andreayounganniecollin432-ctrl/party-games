@@ -115,7 +115,7 @@ public class NameplateService : IDisposable
     }
 
     /// <summary>
-    /// 在玩家名牌旁通过 ImGui BackgroundDrawList 绘制猫肉垫等 PNG 贴纸
+    /// 在玩家名牌叠加层通过 ImGui BackgroundDrawList 绘制自定义铭牌、粒子与贴纸
     /// </summary>
     public void DrawStickersOverlay()
     {
@@ -128,20 +128,11 @@ public class NameplateService : IDisposable
         var vp = ImGui.GetMainViewport();
         var drawList = ImGui.GetBackgroundDrawList(vp);
         bool hasAnimated = false;
-        var localPlayer = objectTable.LocalPlayer;
-        bool drewCustomPlate = false;
 
         foreach (var obj in objectTable)
         {
             if (obj is not IPlayerCharacter pc)
                 continue;
-
-            bool isLocal = localPlayer != null && pc.EntityId == localPlayer.EntityId;
-            if (isLocal && config.EnableCustomPlate && !drewCustomPlate)
-            {
-                drewCustomPlate = true;
-                DrawLocalCustomPlate(drawList, pc, vp);
-            }
 
             var profile = ResolveProfile(pc);
             if (profile == null)
@@ -150,20 +141,33 @@ public class NameplateService : IDisposable
             if (profile.EffectId < 0)
                 profile.Migrate();
 
-            if (!(isLocal && config.EnableCustomPlate) && EffectRenderer.IsAnimated(profile))
+            if (!profile.PlateEnabled && EffectRenderer.IsAnimated(profile))
                 hasAnimated = true;
 
+            bool showPlate = profile.PlateEnabled;
             bool showParticles = profile.ParticleKindId > 0;
-            if (!profile.EnableSticker && !showParticles)
+            bool showSticker = profile.EnableSticker;
+            if (!showPlate && !showParticles && !showSticker)
                 continue;
 
-            var tex = profile.EnableSticker
-                ? stickerManager.GetStickerTexture(profile.StickerId, profile.CustomStickerBase64)
-                : null;
-
             // 优先直接读取游戏原生 AddonNamePlate 的真实屏幕坐标与宽度（转动视角零偏移）；
-            // 仅当节点刚创建且尚未初始化位置（ScreenX==0 && ScreenY==0）时允许短时 WorldToScreen 兜底。
-            if (!TryGetNamePlateScreenCenter(pc.EntityId, vp, out var npCenter, out var realHalfW, out var allowFallback))
+            // 自定义铭牌严格只使用 AddonNamePlate 坐标，绝不使用 WorldToScreen 兜底。
+            bool hasNpCenter = TryGetNamePlateScreenCenter(
+                pc.EntityId, vp, out var npCenter, out var realHalfW, out var allowFallback);
+
+            if (showPlate && hasNpCenter)
+            {
+                var displayName = string.IsNullOrWhiteSpace(profile.CustomName)
+                    ? pc.Name.TextValue
+                    : profile.CustomName;
+                CustomPlateRenderer.Draw(drawList, npCenter, displayName, profile, italicFontHandle, realHalfW);
+            }
+
+            if (!showSticker && !showParticles)
+                continue;
+
+            // 仅当节点刚创建且尚未初始化位置（ScreenX==0 && ScreenY==0）时允许贴纸/粒子短时 WorldToScreen 兜底。
+            if (!hasNpCenter)
             {
                 if (!allowFallback)
                     continue;
@@ -174,6 +178,10 @@ public class NameplateService : IDisposable
                 realHalfW = Math.Clamp(profile.OverlayHalfWidth, 16f, 200f);
             }
 
+            var tex = showSticker
+                ? stickerManager.GetStickerTexture(profile.StickerId, profile.CustomStickerBase64)
+                : null;
+
             float halfWidth = realHalfW;
             float size = Math.Clamp(profile.StickerSize, 12f, 64f);
             // npCenter 已是 ImGui 绝对坐标（AtkRes 分支已加 vp.Pos，WorldToScreen 自带 vp.Pos）
@@ -181,7 +189,7 @@ public class NameplateService : IDisposable
             float cy = npCenter.Y + profile.StickerOffsetY;
 
             // 粒子：独立于字体特效，按 ParticleKindId 选样式
-            if (profile.ParticleKindId > 0)
+            if (showParticles)
             {
                 ParticleSystem.Draw(new ParticleSystem.EmitContext
                 {
@@ -194,7 +202,7 @@ public class NameplateService : IDisposable
                 }, (ParticleKind)profile.ParticleKindId);
             }
 
-            if (profile.EnableSticker && tex != null)
+            if (showSticker && tex != null)
             {
                 if (profile.StickerPos is StickerPosition.Left or StickerPosition.Both)
                 {
@@ -211,21 +219,6 @@ public class NameplateService : IDisposable
         }
 
         HasAnimatedProfile = hasAnimated;
-    }
-
-    private void DrawLocalCustomPlate(ImDrawListPtr drawList, IPlayerCharacter pc, ImGuiViewportPtr vp)
-    {
-        // 用和贴纸完全相同的坐标来源（AddonNamePlate 的 ScreenX/ScreenY + TextW）。
-        // 之前用 WorldToScreen 会和 ImGui 坐标系错位，把牌画到屏幕角落去。
-        if (!TryGetNamePlateScreenCenter(pc.EntityId, vp, out var center, out var nativeHalfWidth, out _))
-            return;
-
-        var displayName = string.IsNullOrWhiteSpace(config.MyProfile.CustomName)
-            ? pc.Name.TextValue
-            : config.MyProfile.CustomName;
-
-        // 把原生名字的半宽传进去，保证底板足够宽、能完全盖住游戏原字
-        CustomPlateRenderer.Draw(drawList, center, displayName, config, italicFontHandle, nativeHalfWidth);
     }
 
     private unsafe bool TryGetNamePlateScreenCenter(

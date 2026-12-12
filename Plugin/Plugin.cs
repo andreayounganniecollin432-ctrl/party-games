@@ -61,7 +61,8 @@ public sealed class Plugin : IDalamudPlugin
         var assemblyDir = Path.GetDirectoryName(pluginInterface.AssemblyLocation.FullName) ?? string.Empty;
         italicPlateFontHandle = TryCreateItalicPlateFontHandle(pluginInterface, log);
         stickerManager = new StickerManager(textureProvider, log, assemblyDir);
-        LoadPlateTexture(textureProvider, log);
+        CustomPlateRenderer.ResetPlateTextures();
+        LoadPlateTextures(textureProvider, log);
         syncClient = new SyncClient(config, log);
         nameplateService = new NameplateService(
             namePlateGui, objectTable, clientState, gameGui,
@@ -134,30 +135,34 @@ public sealed class Plugin : IDalamudPlugin
     public void RequestNamePlateRedraw() => namePlateGui.RequestRedraw();
 
     /// <summary>
-    /// 加载内置的自定义铭牌底板贴图（美术素材，见 assets/plate-default.png）。
-    /// 加载失败时 CustomPlateRenderer 会自动回退到程序化多边形绘制。
+    /// 加载内置的全部自定义铭牌底板贴图主题（cat-white / purple）。
+    /// 加载失败的主题在绘制时会自动回退到程序化多边形绘制。
     /// </summary>
-    private static void LoadPlateTexture(ITextureProvider textureProvider, IPluginLog log)
+    private static void LoadPlateTextures(ITextureProvider textureProvider, IPluginLog log)
     {
+        var assembly = Assembly.GetExecutingAssembly();
         _ = Task.Run(async () =>
         {
-            try
+            foreach (var theme in CustomPlateRenderer.PlateThemes)
             {
-                using var stream = Assembly.GetExecutingAssembly()
-                    .GetManifestResourceStream("plate-default.png");
-                if (stream == null)
+                try
                 {
-                    log.Warning("未找到内置铭牌底板贴图 plate-default.png，回退到程序化绘制。");
-                    return;
-                }
+                    using var stream = assembly.GetManifestResourceStream(theme.ResourceName);
+                    if (stream == null)
+                    {
+                        log.Warning($"未找到内置铭牌底板贴图 {theme.ResourceName}（主题 {theme.Id}），将回退到程序化绘制。");
+                        continue;
+                    }
 
-                using var ms = new MemoryStream();
-                await stream.CopyToAsync(ms);
-                CustomPlateRenderer.PlateTexture = await textureProvider.CreateFromImageAsync(ms.ToArray());
-            }
-            catch (Exception ex)
-            {
-                log.Warning($"加载铭牌底板贴图失败，回退到程序化绘制: {ex.Message}");
+                    using var ms = new MemoryStream();
+                    await stream.CopyToAsync(ms);
+                    var tex = await textureProvider.CreateFromImageAsync(ms.ToArray());
+                    CustomPlateRenderer.SetPlateTexture(theme.Id, tex);
+                }
+                catch (Exception ex)
+                {
+                    log.Warning($"加载铭牌底板贴图 {theme.ResourceName} 失败，将回退到程序化绘制: {ex.Message}");
+                }
             }
         });
     }
@@ -215,7 +220,6 @@ public sealed class Plugin : IDalamudPlugin
         stickerManager.Dispose();
         italicPlateFontHandle?.Dispose();
 
-        CustomPlateRenderer.PlateTexture?.Dispose();
-        CustomPlateRenderer.PlateTexture = null;
+        CustomPlateRenderer.DisposePlateTextures();
     }
 }

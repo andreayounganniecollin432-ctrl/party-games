@@ -175,6 +175,56 @@ public class NameplateProfile
     public float EdgeIntensity { get; set; } = 0.45f;
 
     /// <summary>
+    /// 是否启用自定义铭牌（开启后随 Profile 同步给其他玩家）
+    /// </summary>
+    public bool PlateEnabled { get; set; } = false;
+
+    /// <summary>
+    /// 自定义铭牌贴图主题 ID（"cat-white" / "purple"）
+    /// </summary>
+    public string PlateThemeId { get; set; } = "cat-white";
+
+    /// <summary>
+    /// 自定义铭牌底板样式：0 = 美术贴图，1 = 程序化渐变
+    /// </summary>
+    public int PlateStyle { get; set; } = 0;
+
+    /// <summary>
+    /// 自定义铭牌底板不透明度（0.2 ~ 1.0）
+    /// </summary>
+    public float PlateOpacity { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 自定义铭牌缩放倍率（0.6 ~ 1.6）
+    /// </summary>
+    public float PlateScale { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 自定义铭牌水平偏移（像素）
+    /// </summary>
+    public float PlateOffsetX { get; set; } = 0f;
+
+    /// <summary>
+    /// 自定义铭牌垂直偏移（像素）
+    /// </summary>
+    public float PlateOffsetY { get; set; } = 0f;
+
+    /// <summary>
+    /// 自定义铭牌外发光/边缘火焰颜色（Hex）
+    /// </summary>
+    public string PlateGlowHex { get; set; } = "#FF6AF0";
+
+    /// <summary>
+    /// 程序化铭牌底板渐变起点色（Hex）
+    /// </summary>
+    public string PlateStartHex { get; set; } = "#D63BFF";
+
+    /// <summary>
+    /// 程序化铭牌底板渐变终点色（Hex）
+    /// </summary>
+    public string PlateEndHex { get; set; } = "#7B2CBF";
+
+    /// <summary>
     /// 更新时间戳（UTC 秒）
     /// </summary>
     public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

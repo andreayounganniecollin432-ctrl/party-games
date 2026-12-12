@@ -4,6 +4,7 @@ using System.Numerics;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
 using Dalamud.Bindings.ImGui;
+using NameplateSync.Effects;
 using NameplateSync.Models;
 using NameplateSync.Services;
 
@@ -23,10 +24,6 @@ public class ConfigWindow : Window
     // 改动自动同步：拖动滑块时不要每帧都发网络，节流到 0.8 秒
     private string lastFingerprint = string.Empty;
     private DateTime lastAutoSyncUtc = DateTime.MinValue;
-
-    // 自定义铭牌仅本地保存，节流 0.5 秒写入磁盘
-    private bool customPlateDirty;
-    private DateTime lastCustomPlateSaveUtc = DateTime.MinValue;
 
     public ConfigWindow(
         Plugin plugin,
@@ -95,7 +92,7 @@ public class ConfigWindow : Window
             EffectPanel.Draw(p);
         }
 
-        // 3. 自定义铭牌（仅自己可见，不同步）
+        // 3. 自定义铭牌（随 Profile 同步）
         if (ImGui.CollapsingHeader("自定义铭牌"))
         {
             DrawCustomPlateSection();
@@ -214,11 +211,9 @@ public class ConfigWindow : Window
         AutoSyncIfChanged();
     }
 
-    /// <summary>配置有变化就自动保存并同步，节流 0.8 秒；关闭窗口时强制同步一次。</summary>
-    private void AutoSyncIfChanged(bool force = false)
+    private static string BuildProfileFingerprint(NameplateProfile p)
     {
-        var p = config.MyProfile;
-        var fp = string.Join('|',
+        return string.Join('|',
             p.Enabled, p.CustomName, p.UseGradient, p.FlowMode, p.FlowSpeed,
             p.EffectId, p.PaletteId ?? string.Empty,
             p.CustomPaletteHexes is { Length: > 0 } ? string.Join(',', p.CustomPaletteHexes) : string.Empty,
@@ -230,7 +225,16 @@ public class ConfigWindow : Window
             p.StartColorHex, p.EndColorHex, p.GlowColorHex,
             p.EnableSticker, p.StickerId, p.StickerPos, p.StickerSize,
             p.OverlayOffsetX, p.OverlayHalfWidth, p.StickerOffsetX, p.StickerOffsetY,
-            p.CustomStickerBase64?.Length ?? 0);
+            p.CustomStickerBase64?.Length ?? 0,
+            p.PlateEnabled, p.PlateThemeId ?? string.Empty, p.PlateStyle,
+            p.PlateOpacity, p.PlateScale, p.PlateOffsetX, p.PlateOffsetY,
+            p.PlateGlowHex ?? string.Empty, p.PlateStartHex ?? string.Empty, p.PlateEndHex ?? string.Empty);
+    }
+
+    /// <summary>配置有变化就自动保存并同步，节流 0.8 秒；关闭窗口时强制同步一次。</summary>
+    private void AutoSyncIfChanged(bool force = false)
+    {
+        var fp = BuildProfileFingerprint(config.MyProfile);
 
         if (fp == lastFingerprint)
             return;
@@ -255,117 +259,105 @@ public class ConfigWindow : Window
 
     public override void OnClose()
     {
-        FlushCustomPlateSave(force: true);
         AutoSyncIfChanged(force: true);
         base.OnClose();
     }
 
     private void DrawCustomPlateSection()
     {
+        var p = config.MyProfile;
         ImGui.PushID("CustomPlate");
-        ImGui.TextDisabled("只影响你自己，其他人看到的是原版名牌");
+        ImGui.TextDisabled("开启后可同步给其他装有插件的玩家；底板会覆盖游戏原字。");
 
-        var enablePlate = config.EnableCustomPlate;
+        var enablePlate = p.PlateEnabled;
         if (ImGui.Checkbox("启用自定义铭牌", ref enablePlate))
         {
-            config.EnableCustomPlate = enablePlate;
-            customPlateDirty = false;
-            lastCustomPlateSaveUtc = DateTime.UtcNow;
-            plugin.SaveConfig();
-            plugin.RequestNameplateRedraw();
+            p.PlateEnabled = enablePlate;
+            SaveAndSync();
         }
 
         // 底板样式：贴图（固定配色）/ 程序化（可用起止色调色）
-        int plateStyle = Math.Clamp(config.PlateStyle, 0, 1);
+        int plateStyle = Math.Clamp(p.PlateStyle, 0, 1);
         string[] plateStyles = ["美术贴图（固定配色）", "程序化渐变（可调色）"];
         if (ImGui.Combo("底板样式", ref plateStyle, plateStyles, plateStyles.Length))
         {
-            config.PlateStyle = plateStyle;
-            customPlateDirty = true;
+            p.PlateStyle = plateStyle;
         }
 
         // 不透明度：铭牌画在游戏 UI 之上，实心会盖住血条 / 小队 / 目标框，
         // 调低可以让底下的游戏 UI 透出来
-        var plateOpacity = config.PlateOpacity;
+        var plateOpacity = p.PlateOpacity;
         if (ImGui.SliderFloat("底板不透明度", ref plateOpacity, 0.2f, 1.0f, "%.2f"))
         {
-            config.PlateOpacity = plateOpacity;
-            customPlateDirty = true;
+            p.PlateOpacity = plateOpacity;
         }
-        if (config.PlateOpacity < 0.95f)
+        if (p.PlateOpacity < 0.95f)
         {
             ImGui.SameLine();
             ImGui.TextDisabled("(降低可透出血条/小队)");
         }
 
-        if (config.PlateStyle == 1)
+        if (plateStyle == 1)
         {
             var startCol = ColorHelper.HexToVector3(
-                string.IsNullOrWhiteSpace(config.PlateStartHex) ? "#D63BFF" : config.PlateStartHex);
+                string.IsNullOrWhiteSpace(p.PlateStartHex) ? "#D63BFF" : p.PlateStartHex);
             if (ImGui.ColorEdit3("起点色", ref startCol))
             {
-                config.PlateStartHex = ColorHelper.Vector3ToHex(startCol);
-                customPlateDirty = true;
+                p.PlateStartHex = ColorHelper.Vector3ToHex(startCol);
             }
 
             var endCol = ColorHelper.HexToVector3(
-                string.IsNullOrWhiteSpace(config.PlateEndHex) ? "#7B2CBF" : config.PlateEndHex);
+                string.IsNullOrWhiteSpace(p.PlateEndHex) ? "#7B2CBF" : p.PlateEndHex);
             if (ImGui.ColorEdit3("终点色", ref endCol))
             {
-                config.PlateEndHex = ColorHelper.Vector3ToHex(endCol);
-                customPlateDirty = true;
+                p.PlateEndHex = ColorHelper.Vector3ToHex(endCol);
             }
         }
         else
         {
+            var themes = CustomPlateRenderer.PlateThemes;
+            int themeIdx = 0;
+            var themeLabels = new string[themes.Length];
+            for (int i = 0; i < themes.Length; i++)
+            {
+                themeLabels[i] = themes[i].Label;
+                if (string.Equals(themes[i].Id, p.PlateThemeId, StringComparison.OrdinalIgnoreCase))
+                    themeIdx = i;
+            }
+            if (ImGui.Combo("铭牌主题", ref themeIdx, themeLabels, themeLabels.Length))
+            {
+                p.PlateThemeId = themes[themeIdx].Id;
+            }
+
             ImGui.TextDisabled("贴图模式配色固定；切到「程序化渐变」才能调起止色。");
         }
 
         var glowCol = ColorHelper.HexToVector3(
-            string.IsNullOrWhiteSpace(config.PlateGlowHex) ? "#FF6AF0" : config.PlateGlowHex);
+            string.IsNullOrWhiteSpace(p.PlateGlowHex) ? "#FF6AF0" : p.PlateGlowHex);
         if (ImGui.ColorEdit3("发光色", ref glowCol))
         {
-            config.PlateGlowHex = ColorHelper.Vector3ToHex(glowCol);
-            customPlateDirty = true;
+            p.PlateGlowHex = ColorHelper.Vector3ToHex(glowCol);
         }
 
-        var plateScale = config.PlateScale;
+        var plateScale = p.PlateScale;
         if (ImGui.SliderFloat("铭牌缩放", ref plateScale, 0.6f, 1.6f, "%.2fx"))
         {
-            config.PlateScale = plateScale;
-            customPlateDirty = true;
+            p.PlateScale = plateScale;
         }
 
-        var offsetX = config.PlateOffsetX;
+        var offsetX = p.PlateOffsetX;
         if (ImGui.SliderFloat("X 偏移 (px)", ref offsetX, -200f, 200f, "%.0f"))
         {
-            config.PlateOffsetX = offsetX;
-            customPlateDirty = true;
+            p.PlateOffsetX = offsetX;
         }
 
-        var offsetY = config.PlateOffsetY;
+        var offsetY = p.PlateOffsetY;
         if (ImGui.SliderFloat("Y 偏移 (px)", ref offsetY, -200f, 200f, "%.0f"))
         {
-            config.PlateOffsetY = offsetY;
-            customPlateDirty = true;
+            p.PlateOffsetY = offsetY;
         }
 
-        FlushCustomPlateSave(force: false);
         ImGui.PopID();
-    }
-
-    private void FlushCustomPlateSave(bool force)
-    {
-        if (!customPlateDirty)
-            return;
-
-        var now = DateTime.UtcNow;
-        if (!force && (now - lastCustomPlateSaveUtc).TotalMilliseconds < 500)
-            return;
-
-        customPlateDirty = false;
-        lastCustomPlateSaveUtc = now;
-        plugin.SaveConfig();
     }
 
     private void TryImportCustomPng()
@@ -398,6 +390,8 @@ public class ConfigWindow : Window
         {
             config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
         }
+        lastFingerprint = BuildProfileFingerprint(config.MyProfile);
+        lastAutoSyncUtc = DateTime.UtcNow;
         plugin.SaveConfig();
         plugin.RequestNameplateRedraw();
         _ = syncClient.PublishProfileAsync(config.MyProfile);

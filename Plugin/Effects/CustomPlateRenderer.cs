@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Text;
 using Dalamud.Bindings.ImGui;
@@ -11,11 +13,34 @@ using NameplateSync.Services;
 namespace NameplateSync.Effects;
 
 /// <summary>
-/// 本地玩家专属「自定义铭牌」绘制器（仅绘制在 ImGui BackgroundDrawList 上，不参与云端同步）。
-/// 几何形态为左端尖角、右端斜切的守望先锋风格底板，带三层外发光、横向多段渐变与斜体名称。
+/// 「自定义铭牌」绘制器（绘制在 ImGui BackgroundDrawList 上，随 NameplateProfile 同步生效）。
+/// 支持多套美术贴图主题（横向 3-slice 自适应拉伸）与程序化渐变兜底，带边缘能量火焰与斜体名称。
 /// </summary>
 public static class CustomPlateRenderer
 {
+    public sealed record PlateThemeInfo(
+        string Id,
+        string Label,
+        string ResourceName,
+        float LeftSlicePx,
+        float RightSlicePx);
+
+    public const string DefaultThemeId = "cat-white";
+
+    /// <summary>
+    /// 内置自定义铭牌主题表（左/右固定区像素基于各贴图原始尺寸）。
+    /// </summary>
+    public static readonly PlateThemeInfo[] PlateThemes =
+    [
+        new("cat-white", "粉白猫爪", "plate-cat-white.png", 73f, 88f),
+        new("purple", "紫粉霓虹", "plate-default.png", 68f, 34f),
+    ];
+
+    private static readonly ConcurrentDictionary<string, IDalamudTextureWrap> PlateTextures =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object TextureLock = new();
+    private static volatile bool texturesDisposed;
+
     private const int LeftBevelStrips = 2;
     private const int BodyStrips = 8;
     private const int RightSlantStrips = 2;
@@ -55,28 +80,31 @@ public static class CustomPlateRenderer
         ImDrawListPtr drawList,
         Vector2 anchorScreenPos,
         string displayName,
-        Configuration config,
+        NameplateProfile profile,
         IFontHandle? italicFontHandle,
         float nativeHalfWidth = 0f)
     {
-        if (string.IsNullOrWhiteSpace(displayName)
+        if (profile == null
+            || string.IsNullOrWhiteSpace(displayName)
             || !float.IsFinite(anchorScreenPos.X)
             || !float.IsFinite(anchorScreenPos.Y))
         {
             return;
         }
 
-        float scale = Math.Clamp(config.PlateScale, 0.6f, 1.6f);
-        var center = anchorScreenPos + new Vector2(config.PlateOffsetX, config.PlateOffsetY);
+        float scale = float.IsFinite(profile.PlateScale) ? Math.Clamp(profile.PlateScale, 0.6f, 1.6f) : 1.0f;
+        float offsetX = float.IsFinite(profile.PlateOffsetX) ? Math.Clamp(profile.PlateOffsetX, -200f, 200f) : 0f;
+        float offsetY = float.IsFinite(profile.PlateOffsetY) ? Math.Clamp(profile.PlateOffsetY, -200f, 200f) : 0f;
+        var center = anchorScreenPos + new Vector2(offsetX, offsetY);
 
-        var startHex = string.IsNullOrWhiteSpace(config.PlateStartHex) ? "#D63BFF" : config.PlateStartHex;
-        var endHex = string.IsNullOrWhiteSpace(config.PlateEndHex) ? "#7B2CBF" : config.PlateEndHex;
-        var glowHex = string.IsNullOrWhiteSpace(config.PlateGlowHex) ? "#FF6AF0" : config.PlateGlowHex;
+        var startHex = string.IsNullOrWhiteSpace(profile.PlateStartHex) ? "#D63BFF" : profile.PlateStartHex;
+        var endHex = string.IsNullOrWhiteSpace(profile.PlateEndHex) ? "#7B2CBF" : profile.PlateEndHex;
+        var glowHex = string.IsNullOrWhiteSpace(profile.PlateGlowHex) ? "#FF6AF0" : profile.PlateGlowHex;
 
         var startRgb = ColorHelper.HexToVector3(startHex);
         var endRgb = ColorHelper.HexToVector3(endHex);
         var glowRgb = ColorHelper.HexToVector3(glowHex);
-        var textRgb = ResolveStaticTextColor(config.MyProfile, startRgb);
+        var textRgb = ResolveStaticTextColor(profile, startRgb);
 
         float baseFontSize = UiBuilder.DefaultFontSizePx > 1f ? UiBuilder.DefaultFontSizePx : 17f;
         float fontSize = Math.Clamp(baseFontSize * 1.05f * scale, 10f, 40f);
@@ -127,11 +155,11 @@ public static class CustomPlateRenderer
         // 2. 底板：PlateStyle 决定用美术贴图还是程序化渐变。
         //    贴图 = 金属边/渐变/面板线都在图里，但配色固定；
         //    程序化 = 可以用「起始色 / 结束色」调色，但没有材质细节。
-        float opacity = Math.Clamp(config.PlateOpacity, 0.2f, 1.0f);
-        bool useTexture = config.PlateStyle == 0 && PlateTexture is { } tex;
-        if (useTexture)
+        float opacity = float.IsFinite(profile.PlateOpacity) ? Math.Clamp(profile.PlateOpacity, 0.2f, 1.0f) : 1.0f;
+        int plateStyle = profile.PlateStyle == 1 ? 1 : 0;
+        if (plateStyle == 0 && TryResolvePlateTexture(profile.PlateThemeId, out var theme, out var tex))
         {
-            DrawPlateTexture(drawList, geom, PlateTexture!, opacity);
+            DrawPlateTexture(drawList, geom, tex, theme.LeftSlicePx, theme.RightSlicePx, opacity);
         }
         else
         {
@@ -222,23 +250,138 @@ public static class CustomPlateRenderer
         dst[4] = new Vector2(xLeftShoulder, yBot);
     }
 
-    /// <summary>
-    /// 底板美术贴图（由 Plugin 初始化时注入）。为空时回退到程序化多边形绘制。
-    /// 贴图自带金属边、渐变和内发光，所以贴图模式下不再画多边形底与边框。
-    /// </summary>
-    public static IDalamudTextureWrap? PlateTexture { get; set; }
-
-    private static void DrawPlateTexture(ImDrawListPtr dl, in PlateGeometry g, IDalamudTextureWrap tex, float opacity)
+    /// <summary>重置并准备重新加载铭牌贴图缓存。</summary>
+    public static void ResetPlateTextures()
     {
-        float w = g.XRightTop - g.XLeftTip;
-        float h = g.YBot - g.YTop;
-        if (w <= 1f || h <= 1f)
+        lock (TextureLock)
+        {
+            texturesDisposed = false;
+            foreach (var pair in PlateTextures)
+                pair.Value.Dispose();
+            PlateTextures.Clear();
+        }
+    }
+
+    /// <summary>注册指定主题的美术底板贴图（由 Plugin 初始化时异步加载后注入）。</summary>
+    public static void SetPlateTexture(string themeId, IDalamudTextureWrap? texture)
+    {
+        if (texture == null)
             return;
 
-        var pMin = new Vector2(g.XLeftTip, g.YTop);
-        var pMax = new Vector2(g.XLeftTip + w, g.YTop + h);
+        lock (TextureLock)
+        {
+            if (texturesDisposed)
+            {
+                texture.Dispose();
+                return;
+            }
 
-        dl.AddImage(tex.Handle, pMin, pMax, new Vector2(0f, 0f), new Vector2(1f, 1f), ToImColor(Vector3.One, opacity));
+            if (PlateTextures.TryGetValue(themeId, out var existing) && !ReferenceEquals(existing, texture))
+                existing.Dispose();
+
+            PlateTextures[themeId] = texture;
+        }
+    }
+
+    /// <summary>释放所有已加载的铭牌底板贴图。</summary>
+    public static void DisposePlateTextures()
+    {
+        lock (TextureLock)
+        {
+            texturesDisposed = true;
+            foreach (var pair in PlateTextures)
+                pair.Value.Dispose();
+            PlateTextures.Clear();
+        }
+    }
+
+    private static bool TryResolvePlateTexture(
+        string? themeId,
+        out PlateThemeInfo theme,
+        [NotNullWhen(true)] out IDalamudTextureWrap? tex)
+    {
+        theme = PlateThemes[0];
+        if (!string.IsNullOrWhiteSpace(themeId))
+        {
+            var normalized = themeId.Trim();
+            for (int i = 0; i < PlateThemes.Length; i++)
+            {
+                if (string.Equals(PlateThemes[i].Id, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    theme = PlateThemes[i];
+                    break;
+                }
+            }
+        }
+
+        if (!texturesDisposed && PlateTextures.TryGetValue(theme.Id, out tex) && tex != null)
+            return true;
+
+        tex = null;
+        return false;
+    }
+
+    /// <summary>
+    /// 横向 3-slice 绘制铭牌贴图：左右两端按真实纹理宽高比等比映射（保护猫爪与尖角不变形），
+    /// 仅中间安全区随名字长度横向拉伸，高度方向整高映射。
+    /// </summary>
+    private static void DrawPlateTexture(
+        ImDrawListPtr dl,
+        in PlateGeometry g,
+        IDalamudTextureWrap tex,
+        float leftSlicePx,
+        float rightSlicePx,
+        float opacity)
+    {
+        float targetW = g.XRightTop - g.XLeftTip;
+        float targetH = g.YBot - g.YTop;
+        if (targetW <= 1f || targetH <= 1f)
+            return;
+
+        float texW = tex.Width;
+        float texH = tex.Height;
+        if (texW <= 1f || texH <= 1f)
+            return;
+
+        uint tint = ToImColor(Vector3.One, opacity);
+        float yTop = g.YTop;
+        float yBot = g.YBot;
+
+        if (leftSlicePx <= 0f || rightSlicePx <= 0f || leftSlicePx + rightSlicePx >= texW)
+        {
+            dl.AddImage(tex.Handle, new Vector2(g.XLeftTip, yTop), new Vector2(g.XRightTop, yBot),
+                new Vector2(0f, 0f), new Vector2(1f, 1f), tint);
+            return;
+        }
+
+        // 用纹理真实高度换算屏幕像素缩放，使左/右封盖保持 1:1 原始宽高比
+        float texScale = targetH / texH;
+        float leftW = leftSlicePx * texScale;
+        float rightW = rightSlicePx * texScale;
+
+        if (leftW + rightW > targetW)
+        {
+            float shrink = targetW / (leftW + rightW);
+            leftW *= shrink;
+            rightW *= shrink;
+        }
+
+        float x0 = g.XLeftTip;
+        float x1 = x0 + leftW;
+        float x2 = g.XRightTop - rightW;
+        float x3 = g.XRightTop;
+
+        float u1 = Math.Clamp(leftSlicePx / texW, 0f, 1f);
+        float u2 = Math.Clamp((texW - rightSlicePx) / texW, u1, 1f);
+
+        if (x1 - x0 > 0.01f)
+            dl.AddImage(tex.Handle, new Vector2(x0, yTop), new Vector2(x1, yBot), new Vector2(0f, 0f), new Vector2(u1, 1f), tint);
+
+        if (x2 - x1 > 0.01f)
+            dl.AddImage(tex.Handle, new Vector2(x1, yTop), new Vector2(x2, yBot), new Vector2(u1, 0f), new Vector2(u2, 1f), tint);
+
+        if (x3 - x2 > 0.01f)
+            dl.AddImage(tex.Handle, new Vector2(x2, yTop), new Vector2(x3, yBot), new Vector2(u2, 0f), new Vector2(1f, 1f), tint);
     }
 
     /// <summary>

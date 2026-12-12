@@ -22,7 +22,7 @@ public class Configuration : IPluginConfiguration
     /// <summary>当前默认：Workers。</summary>
     public const string DefaultServerUrl = WorkersServerUrl;
 
-    public int Version { get; set; } = 4;
+    public int Version { get; set; } = 5;
 
     /// <summary>
     /// 同步服务器 WebSocket 地址
@@ -50,51 +50,57 @@ public class Configuration : IPluginConfiguration
     public NameplateProfile MyProfile { get; set; } = new();
 
     /// <summary>
-    /// 是否启用自定义铭牌（仅作用于本地玩家自己，不同步、不影响其他玩家）
+    /// [已废弃] 旧版仅本地生效的铭牌开关，已迁移至 MyProfile.PlateEnabled。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateEnabled，仅保留用于老配置升级迁移")]
     public bool EnableCustomPlate { get; set; } = false;
 
     /// <summary>
-    /// 自定义铭牌水平微调偏移（像素）
+    /// [已废弃] 旧版自定义铭牌水平微调偏移，已迁移至 MyProfile.PlateOffsetX。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateOffsetX，仅保留用于老配置升级迁移")]
     public float PlateOffsetX { get; set; } = 0f;
 
     /// <summary>
-    /// 自定义铭牌垂直微调偏移（像素）
+    /// [已废弃] 旧版自定义铭牌垂直微调偏移，已迁移至 MyProfile.PlateOffsetY。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateOffsetY，仅保留用于老配置升级迁移")]
     public float PlateOffsetY { get; set; } = 0f;
 
     /// <summary>
-    /// 自定义铭牌缩放倍率（0.6 ~ 1.6）
+    /// [已废弃] 旧版自定义铭牌缩放倍率，已迁移至 MyProfile.PlateScale。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateScale，仅保留用于老配置升级迁移")]
     public float PlateScale { get; set; } = 1.0f;
 
     /// <summary>
-    /// 自定义铭牌底板渐变起点色（Hex）
+    /// [已废弃] 旧版自定义铭牌底板渐变起点色，已迁移至 MyProfile.PlateStartHex。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateStartHex，仅保留用于老配置升级迁移")]
     public string PlateStartHex { get; set; } = "#D63BFF";
 
     /// <summary>
-    /// 自定义铭牌底板渐变终点色（Hex）
+    /// [已废弃] 旧版自定义铭牌底板渐变终点色，已迁移至 MyProfile.PlateEndHex。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateEndHex，仅保留用于老配置升级迁移")]
     public string PlateEndHex { get; set; } = "#7B2CBF";
 
     /// <summary>
-    /// 自定义铭牌外发光颜色（Hex）
+    /// [已废弃] 旧版自定义铭牌外发光颜色，已迁移至 MyProfile.PlateGlowHex。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateGlowHex，仅保留用于老配置升级迁移")]
     public string PlateGlowHex { get; set; } = "#FF6AF0";
 
     /// <summary>
-    /// 底板样式：0 = 美术贴图（固定配色，好看但起止色无效）；
-    ///           1 = 程序化渐变（可用「起始色 / 结束色」调色，但没有金属材质）。
+    /// [已废弃] 旧版底板样式，已迁移至 MyProfile.PlateStyle。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateStyle，仅保留用于老配置升级迁移")]
     public int PlateStyle { get; set; } = 0;
 
     /// <summary>
-    /// 底板不透明度 0.2 ~ 1.0。
-    /// 铭牌画在游戏 UI 之上，实心底板会盖住血条/小队/目标框；
-    /// 调低这个值可以让底下的游戏 UI 透出来。
+    /// [已废弃] 旧版底板不透明度，已迁移至 MyProfile.PlateOpacity。
     /// </summary>
+    [Obsolete("已迁移至 MyProfile.PlateOpacity，仅保留用于老配置升级迁移")]
     public float PlateOpacity { get; set; } = 1.0f;
 
     /// <summary>
@@ -114,12 +120,49 @@ public class Configuration : IPluginConfiguration
             changed = true;
         }
 
-        if (Version < 4)
+        // v5：将旧 Configuration 顶层的仅本地铭牌配置迁移进 MyProfile（随同步生效），仅迁一次。
+        if (Version < 5)
         {
-            Version = 4;
+            MyProfile ??= new NameplateProfile();
+            if (IsMyProfilePlateAtDefault(MyProfile))
+            {
+#pragma warning disable CS0618
+                MyProfile.PlateEnabled = EnableCustomPlate;
+                MyProfile.PlateStyle = PlateStyle == 1 ? 1 : 0;
+                MyProfile.PlateOpacity = float.IsFinite(PlateOpacity) ? Math.Clamp(PlateOpacity, 0.2f, 1.0f) : 1.0f;
+                MyProfile.PlateScale = float.IsFinite(PlateScale) ? Math.Clamp(PlateScale, 0.6f, 1.6f) : 1.0f;
+                MyProfile.PlateOffsetX = float.IsFinite(PlateOffsetX) ? Math.Clamp(PlateOffsetX, -200f, 200f) : 0f;
+                MyProfile.PlateOffsetY = float.IsFinite(PlateOffsetY) ? Math.Clamp(PlateOffsetY, -200f, 200f) : 0f;
+                if (!string.IsNullOrWhiteSpace(PlateGlowHex))
+                    MyProfile.PlateGlowHex = PlateGlowHex;
+                if (!string.IsNullOrWhiteSpace(PlateStartHex))
+                    MyProfile.PlateStartHex = PlateStartHex;
+                if (!string.IsNullOrWhiteSpace(PlateEndHex))
+                    MyProfile.PlateEndHex = PlateEndHex;
+#pragma warning restore CS0618
+            }
+
+            if (string.IsNullOrWhiteSpace(MyProfile.PlateThemeId))
+                MyProfile.PlateThemeId = "cat-white";
+
+            Version = 5;
             changed = true;
         }
 
         return changed;
+    }
+
+    private static bool IsMyProfilePlateAtDefault(NameplateProfile p)
+    {
+        return !p.PlateEnabled
+            && (string.IsNullOrWhiteSpace(p.PlateThemeId) || string.Equals(p.PlateThemeId, "cat-white", StringComparison.OrdinalIgnoreCase))
+            && p.PlateStyle == 0
+            && MathF.Abs(p.PlateOpacity - 1.0f) < 0.001f
+            && MathF.Abs(p.PlateScale - 1.0f) < 0.001f
+            && MathF.Abs(p.PlateOffsetX) < 0.001f
+            && MathF.Abs(p.PlateOffsetY) < 0.001f
+            && (string.IsNullOrWhiteSpace(p.PlateGlowHex) || string.Equals(p.PlateGlowHex, "#FF6AF0", StringComparison.OrdinalIgnoreCase))
+            && (string.IsNullOrWhiteSpace(p.PlateStartHex) || string.Equals(p.PlateStartHex, "#D63BFF", StringComparison.OrdinalIgnoreCase))
+            && (string.IsNullOrWhiteSpace(p.PlateEndHex) || string.Equals(p.PlateEndHex, "#7B2CBF", StringComparison.OrdinalIgnoreCase));
     }
 }
