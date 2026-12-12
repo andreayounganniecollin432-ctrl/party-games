@@ -45,6 +45,13 @@ public class Configuration : IPluginConfiguration
     public bool HideFreeCompanyTag { get; set; } = false;
 
     /// <summary>
+    /// 启用 D3D11 额外渲染层（实验性）。
+    /// 默认关闭：关闭时完全不 hook Present、不做状态备份，与旧版本行为一致。
+    /// 开启后如果出现画面异常，一键关回即可。
+    /// </summary>
+    public bool EnableD3DLayer { get; set; } = false;
+
+    /// <summary>
     /// 本地玩家自己的个性化配置
     /// </summary>
     public NameplateProfile MyProfile { get; set; } = new();

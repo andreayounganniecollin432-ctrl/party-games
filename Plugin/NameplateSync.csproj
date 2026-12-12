@@ -17,4 +17,14 @@
       <LogicalName>plate-default.png</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
+
+  <!-- D3D11 额外渲染层需要 TerraFX 的 DXGI/D3D11 封装。
+       不要用 PackageReference：会和 Dalamud 自带的 10.0.26100.5 冲突导致重复类型。
+       Private=false 表示不把这个 dll 打进包（运行时用 Dalamud 提供的）。 -->
+  <ItemGroup>
+    <Reference Include="TerraFX.Interop.Windows">
+      <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
 </Project>

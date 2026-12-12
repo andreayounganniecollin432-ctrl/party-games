@@ -83,6 +83,18 @@ public class ConfigWindow : Window
             plugin.RequestNamePlateRedraw();
         }
 
+        var d3d = config.EnableD3DLayer;
+        if (ImGui.Checkbox("启用 D3D11 渲染层（实验性）", ref d3d))
+        {
+            config.EnableD3DLayer = d3d;
+            plugin.SaveConfig();
+        }
+        if (config.EnableD3DLayer)
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(new Vector4(1f, 0.7f, 0.3f, 1f), "⚗ 实验性：如画面异常请关掉");
+        }
+
         // 2. 自定义显示名与颜色
         if (ImGui.CollapsingHeader("名称与颜色设置", ImGuiTreeNodeFlags.DefaultOpen))
         {
