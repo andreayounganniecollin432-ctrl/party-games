@@ -17,6 +17,7 @@ public class ConfigWindow : Window
     private readonly SyncClient syncClient;
     private readonly StickerManager stickerManager;
     private readonly IObjectTable objectTable;
+    private readonly PlateFontManager plateFontManager;
 
     private string customPngPath = string.Empty;
     private string importMessage = string.Empty;
@@ -30,7 +31,8 @@ public class ConfigWindow : Window
         Configuration config,
         SyncClient syncClient,
         StickerManager stickerManager,
-        IObjectTable objectTable)
+        IObjectTable objectTable,
+        PlateFontManager plateFontManager)
         : base("NameplateSync - 玩家 ID 个性化与贴纸同步###NameplateSyncConfig")
     {
         this.plugin = plugin;
@@ -38,6 +40,7 @@ public class ConfigWindow : Window
         this.syncClient = syncClient;
         this.stickerManager = stickerManager;
         this.objectTable = objectTable;
+        this.plateFontManager = plateFontManager;
 
         SizeConstraints = new WindowSizeConstraints
         {
@@ -240,7 +243,9 @@ public class ConfigWindow : Window
             p.CustomStickerBase64?.Length ?? 0,
             p.PlateEnabled, p.PlateThemeId ?? string.Empty, p.PlateStyle,
             p.PlateOpacity, p.PlateScale, p.PlateOffsetX, p.PlateOffsetY,
-            p.PlateGlowHex ?? string.Empty, p.PlateStartHex ?? string.Empty, p.PlateEndHex ?? string.Empty);
+            p.PlateGlowHex ?? string.Empty, p.PlateStartHex ?? string.Empty, p.PlateEndHex ?? string.Empty,
+            p.PlateFontId ?? string.Empty, p.PlateFontScale, p.PlateLetterSpacing,
+            p.PlateFontItalic, p.PlateOutlineWidth);
     }
 
     /// <summary>配置有变化就自动保存并同步，节流 0.8 秒；关闭窗口时强制同步一次。</summary>
@@ -267,6 +272,12 @@ public class ConfigWindow : Window
         {
             // 网络暂时不可用时不要打断 UI，下次改动会再试
         }
+    }
+
+    public override void OnOpen()
+    {
+        plateFontManager.RefreshUserFonts();
+        base.OnOpen();
     }
 
     public override void OnClose()
@@ -368,6 +379,70 @@ public class ConfigWindow : Window
         {
             p.PlateOffsetY = offsetY;
         }
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("铭牌文字与字体");
+        ImGui.TextDisabled("文字炫彩与描边复用上方「名称与颜色」设置；内嵌字体仅含拉丁字形，中文自动回退系统字体。");
+
+        var fontOptions = plateFontManager.Options;
+        if (fontOptions.Count > 0)
+        {
+            int fontIdx = 0;
+            var fontLabels = new string[fontOptions.Count];
+            for (int i = 0; i < fontOptions.Count; i++)
+            {
+                fontLabels[i] = fontOptions[i].Label;
+                if (string.Equals(fontOptions[i].Id, p.PlateFontId, StringComparison.OrdinalIgnoreCase))
+                    fontIdx = i;
+            }
+
+            ImGui.SetNextItemWidth(MathF.Max(140f, ImGui.GetContentRegionAvail().X - 140f));
+            if (ImGui.Combo("字体", ref fontIdx, fontLabels, fontLabels.Length))
+            {
+                p.PlateFontId = fontOptions[fontIdx].Id;
+                plugin.RequestNameplateRedraw();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton("刷新字体"))
+            {
+                plateFontManager.RefreshUserFonts();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip($"重新扫描自定义字体目录：\n{plateFontManager.UserFontsDirectory}\\*.ttf");
+            }
+        }
+
+        var fontScale = p.PlateFontScale;
+        if (ImGui.SliderFloat("字号倍率", ref fontScale, 0.7f, 1.6f, "%.2fx"))
+        {
+            p.PlateFontScale = fontScale;
+            plugin.RequestNameplateRedraw();
+        }
+
+        var letterSpacing = p.PlateLetterSpacing;
+        if (ImGui.SliderFloat("字间距 (px)", ref letterSpacing, -2f, 8f, "%.1f"))
+        {
+            p.PlateLetterSpacing = letterSpacing;
+            plugin.RequestNameplateRedraw();
+        }
+
+        var outlineWidth = Math.Clamp(p.PlateOutlineWidth, 1, 3);
+        if (ImGui.SliderInt("描边宽度 (px)", ref outlineWidth, 1, 3))
+        {
+            p.PlateOutlineWidth = outlineWidth;
+            plugin.RequestNameplateRedraw();
+        }
+
+        var fontItalic = p.PlateFontItalic;
+        if (ImGui.Checkbox("斜体", ref fontItalic))
+        {
+            p.PlateFontItalic = fontItalic;
+            plugin.RequestNameplateRedraw();
+        }
+        ImGui.SameLine();
+        ImGui.TextDisabled("（内置斜体自带倾斜；非斜体/中文将用微错位模拟）");
 
         ImGui.PopID();
     }

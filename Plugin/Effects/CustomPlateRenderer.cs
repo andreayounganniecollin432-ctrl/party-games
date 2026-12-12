@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Text;
@@ -49,6 +51,25 @@ public static class CustomPlateRenderer
     private static long lastDiagLogMs = long.MinValue;
     private static string lastDiagSignature = string.Empty;
 
+    private const int StackAllocColorLimit = 32;
+    private const int MaxStaticColorCacheEntries = 64;
+
+    private readonly record struct PlateColorCacheKey(
+        int RuneCount,
+        int EffectId,
+        ulong PaletteHash,
+        int FillMode,
+        string FillColorHex,
+        bool EdgeEnabled,
+        int EdgeMode,
+        string EdgeColorHex,
+        int EdgeIntensityBucket,
+        int SpeedBucket);
+
+    private static readonly Dictionary<PlateColorCacheKey, (uint[] Fill, uint[] Edge)> StaticColorCache = new();
+    private static readonly Dictionary<(PlateColorCacheKey Key, long Frame), (uint[] Fill, uint[] Edge)> AnimatedColorCache = new();
+    private static long lastAnimatedColorFrame = -1;
+
     private const int LeftBevelStrips = 2;
     private const int BodyStrips = 8;
     private const int RightSlantStrips = 2;
@@ -64,9 +85,9 @@ public static class CustomPlateRenderer
 
     private enum TextRenderMode
     {
-        SystemItalic,
-        DefaultFontWholeString,
-        BasicDefault,
+        SelectedFontPerChar,
+        DefaultFontPerChar,
+        BasicDefaultWholeString,
     }
 
     private readonly record struct PlateGeometry(
@@ -90,12 +111,20 @@ public static class CustomPlateRenderer
         Vector2 anchorScreenPos,
         string displayName,
         NameplateProfile profile,
-        IFontHandle? italicFontHandle,
-        float nativeHalfWidth = 0f)
+        IFontHandle? plateFontHandle,
+        float nativeHalfWidth = 0f,
+        bool isInherentlyItalic = true)
     {
         try
         {
-            DrawCore(drawList, anchorScreenPos, displayName, profile, italicFontHandle, nativeHalfWidth);
+            DrawCore(
+                drawList,
+                anchorScreenPos,
+                displayName,
+                profile,
+                plateFontHandle,
+                nativeHalfWidth,
+                isInherentlyItalic);
         }
         catch (Exception ex)
         {
@@ -114,8 +143,9 @@ public static class CustomPlateRenderer
         Vector2 anchorScreenPos,
         string displayName,
         NameplateProfile profile,
-        IFontHandle? italicFontHandle,
-        float nativeHalfWidth)
+        IFontHandle? plateFontHandle,
+        float nativeHalfWidth,
+        bool isInherentlyItalic)
     {
         if (drawList.IsNull
             || profile == null
@@ -133,7 +163,17 @@ public static class CustomPlateRenderer
         if (runeCount <= 0)
             return;
 
+        if (profile.EffectId < 0)
+            profile.Migrate();
+
         float scale = float.IsFinite(profile.PlateScale) ? Math.Clamp(profile.PlateScale, 0.6f, 1.6f) : 1.0f;
+        float fontScale = float.IsFinite(profile.PlateFontScale) ? Math.Clamp(profile.PlateFontScale, 0.7f, 1.6f) : 1.0f;
+        float letterSpacing = float.IsFinite(profile.PlateLetterSpacing)
+            ? Math.Clamp(profile.PlateLetterSpacing, -2f, 8f) * scale
+            : 0f;
+        int outlinePx = Math.Clamp(profile.PlateOutlineWidth, 1, 3);
+        float outlineOffset = outlinePx * scale;
+
         float offsetX = float.IsFinite(profile.PlateOffsetX) ? Math.Clamp(profile.PlateOffsetX, -200f, 200f) : 0f;
         float offsetY = float.IsFinite(profile.PlateOffsetY) ? Math.Clamp(profile.PlateOffsetY, -200f, 200f) : 0f;
         var center = anchorScreenPos + new Vector2(offsetX, offsetY);
@@ -151,35 +191,36 @@ public static class CustomPlateRenderer
         var startRgb = ColorHelper.HexToVector3(startHex);
         var endRgb = ColorHelper.HexToVector3(endHex);
         var glowRgb = ColorHelper.HexToVector3(glowHex);
-        var textRgb = ResolveStaticTextColor(profile, startRgb);
 
         float baseFontSize = float.IsFinite(UiBuilder.DefaultFontSizePx) && UiBuilder.DefaultFontSizePx > 1f
             ? UiBuilder.DefaultFontSizePx
             : 17f;
-        float fontSize = Math.Clamp(baseFontSize * 1.05f * scale, 10f, 40f);
+        float fontSize = Math.Clamp(baseFontSize * 1.05f * scale * fontScale, 10f, 64f);
 
-        using var lockedItalic = italicFontHandle is { Available: true, LoadException: null }
-            ? italicFontHandle.TryLock(out _)
+        using var lockedFont = plateFontHandle is { Available: true, LoadException: null }
+            ? plateFontHandle.TryLock(out _)
             : null;
 
-        // 在测量尺寸之前先通过 CanRenderAllRunes 校验字形完整性；
-        // 只要目标字体缺字形（如中文/emoji），直接回退，绝不走逐字符绘制。
+        // 逐字符绘制前严格先用 CanRenderAllRunes 校验目标字体是否完整支持全部字符；
+        // 内嵌拉丁字体不含中文时会自动落到 UiBuilder.DefaultFont，仍不支持则降级整串 BasicDefaultWholeString。
         ImFontPtr textFont = default;
         TextRenderMode mode;
-        if (lockedItalic != null
-            && !lockedItalic.ImFont.IsNull
-            && lockedItalic.ImFont.IsLoaded()
-            && CanRenderAllRunes(lockedItalic.ImFont, displayName))
+        bool usingSelectedFont = false;
+        if (lockedFont != null
+            && !lockedFont.ImFont.IsNull
+            && lockedFont.ImFont.IsLoaded()
+            && CanRenderAllRunes(lockedFont.ImFont, displayName))
         {
-            textFont = lockedItalic.ImFont;
-            mode = TextRenderMode.SystemItalic;
+            textFont = lockedFont.ImFont;
+            mode = TextRenderMode.SelectedFontPerChar;
+            usingSelectedFont = true;
         }
         else if (!UiBuilder.DefaultFont.IsNull
             && UiBuilder.DefaultFont.IsLoaded()
             && CanRenderAllRunes(UiBuilder.DefaultFont, displayName))
         {
             textFont = UiBuilder.DefaultFont;
-            mode = TextRenderMode.DefaultFontWholeString;
+            mode = TextRenderMode.DefaultFontPerChar;
         }
         else
         {
@@ -189,18 +230,24 @@ public static class CustomPlateRenderer
                 && CanRenderAllRunes(currentFont, displayName))
             {
                 textFont = currentFont;
-                mode = TextRenderMode.DefaultFontWholeString;
+                mode = TextRenderMode.DefaultFontPerChar;
             }
             else
             {
-                mode = TextRenderMode.BasicDefault;
+                mode = TextRenderMode.BasicDefaultWholeString;
             }
         }
 
-        var (textSize, effectiveMode) = MeasureDisplayText(mode, textFont, fontSize, displayName, runeCount);
+        // 逐字符测量并做全量 IsFinite 校验；任意字符测量异常即刻降级为整串绘制
+        Span<float> runeAdvances = stackalloc float[runeCount];
+        var (textSize, effectiveMode) = MeasureDisplayText(
+            mode, textFont, fontSize, letterSpacing, displayName, runeCount, runeAdvances);
         mode = effectiveMode;
-        if (mode == TextRenderMode.BasicDefault)
+        if (mode == TextRenderMode.BasicDefaultWholeString)
+        {
             textFont = default;
+            usingSelectedFont = false;
+        }
 
         LogDiagnosticEntry(displayName, runeCount, textSize, anchorScreenPos, fontSize, mode);
 
@@ -212,18 +259,13 @@ public static class CustomPlateRenderer
         float time = EffectClock.ElapsedMs / 1000f;
 
         // 底板：PlateStyle 决定用美术贴图还是程序化渐变。
-        // 贴图 = 金属边/渐变/面板线都在图里，但配色固定；
-        // 程序化 = 可以用「起始色 / 结束色」调色，但没有材质细节。
         float opacity = float.IsFinite(profile.PlateOpacity) ? Math.Clamp(profile.PlateOpacity, 0.2f, 1.0f) : 1.0f;
         int plateStyle = profile.PlateStyle == 1 ? 1 : 0;
-        // 贴图主题要先有初值，编译器才能确认 out 变量在所有分支都被赋值
         PlateThemeInfo theme = PlateThemes[0];
         IDalamudTextureWrap? tex = null;
         bool usingTexture = plateStyle == 0 && TryResolvePlateTexture(profile.PlateThemeId, out theme, out tex);
 
-        // 1. 边缘极淡底光。
-        //    只在程序化模式下画：贴图自带完整轮廓（比如猫爪主题是圆角胶囊），
-        //    五边形底光和火焰轨迹跟贴图边缘对不上，会露出多余的棱角。
+        // 1. 边缘极淡底光（仅程序化模式）
         if (!usingTexture)
         {
             BuildExpandedPolygon(geom, 3f * scale, poly);
@@ -246,24 +288,37 @@ public static class CustomPlateRenderer
             drawList.AddPolyline(ref poly[0], 5, borderCol, ImDrawFlags.Closed, MathF.Max(1f, 1.25f * scale));
         }
 
-        // 3. 边缘能量火焰：沿轮廓流动 + 向外向上飘散。
-        //    同样只在程序化模式画（贴图轮廓不是五边形，火焰轨迹会跑偏）。
+        // 3. 边缘能量火焰（仅程序化模式）
         if (!usingTexture)
             DrawFlameEdge(drawList, geom, glowRgb, scale, time);
 
-        // 4. 整串绘制名字（带投影，放弃逐字符 AddText 避免中文/缺字形崩溃）
+        // 4. 逐字符炫彩文字（复用 EffectRenderer.ComputePlateColors + 4 方向描边）
         var textOrigin = new Vector2(center.X - textSize.X * 0.5f, center.Y - textSize.Y * 0.5f);
         if (!float.IsFinite(textOrigin.X) || !float.IsFinite(textOrigin.Y))
             return;
 
-        // 非原生斜体字体时略微拉大横向阴影偏移，用整串阴影营造立体感
-        var shadowOffset = mode == TextRenderMode.SystemItalic
-            ? new Vector2(1.2f * scale, 1.2f * scale)
-            : new Vector2(1.6f * scale, 1.2f * scale);
-        uint textCol = ToImColor(textRgb, 1.0f);
-        const uint shadowCol = 0xCC12061E;
+        var palette = PalettePresets.Resolve(profile);
+        var (fillColors, edgeColors) = GetOrComputePlateColors(profile, runeCount, palette);
 
-        DrawStyledText(drawList, mode, textFont, fontSize, displayName, textOrigin, shadowOffset, textCol, shadowCol);
+        // 内置斜体字体本身已是斜体；非斜体字体（含中文回退字体）在开启 PlateFontItalic 时使用轻微错位模拟斜体感
+        bool simulateItalic = profile.PlateFontItalic && !(usingSelectedFont && isInherentlyItalic);
+
+        DrawStyledText(
+            drawList,
+            mode,
+            textFont,
+            fontSize,
+            scale,
+            letterSpacing,
+            outlineOffset,
+            profile.EdgeEnabled,
+            simulateItalic,
+            displayName,
+            runeCount,
+            runeAdvances,
+            textOrigin,
+            fillColors,
+            edgeColors);
     }
 
     private static void LogDiagnosticEntry(
@@ -746,24 +801,58 @@ public static class CustomPlateRenderer
         TextRenderMode mode,
         ImFontPtr font,
         float fontSize,
+        float letterSpacing,
         string displayName,
-        int runeCount)
+        int runeCount,
+        Span<float> runeAdvances)
     {
-        if (mode is TextRenderMode.SystemItalic or TextRenderMode.DefaultFontWholeString)
+        if ((mode is TextRenderMode.SelectedFontPerChar or TextRenderMode.DefaultFontPerChar)
+            && !font.IsNull
+            && font.IsLoaded())
         {
-            if (!font.IsNull && font.IsLoaded())
+            float totalW = 0f;
+            float maxH = 0f;
+            int idx = 0;
+            bool allValid = true;
+            Span<byte> utf8 = stackalloc byte[4];
+
+            foreach (var rune in displayName.EnumerateRunes())
             {
-                var size = ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, displayName, out _);
-                if (IsValidTextSize(size))
+                if (idx >= runeAdvances.Length)
+                    break;
+
+                int len = rune.EncodeToUtf8(utf8);
+                var sz = ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, (ReadOnlySpan<byte>)utf8[..len], out _);
+                // 任意字符测出 NaN / Infinity / 非正尺寸，立即放弃逐字符路径并回退整串绘制
+                if (!float.IsFinite(sz.X) || !float.IsFinite(sz.Y) || sz.X <= 0.1f || sz.Y <= 0.1f)
+                {
+                    allValid = false;
+                    break;
+                }
+
+                runeAdvances[idx] = sz.X;
+                totalW += sz.X;
+                if (sz.Y > maxH)
+                    maxH = sz.Y;
+                idx++;
+            }
+
+            if (allValid && idx == runeCount)
+            {
+                if (runeCount > 1 && float.IsFinite(letterSpacing))
+                    totalW += letterSpacing * (runeCount - 1);
+
+                var measured = new Vector2(totalW, maxH);
+                if (IsValidTextSize(measured))
                 {
                     return (
-                        new Vector2(Math.Clamp(size.X, 1f, 1200f), Math.Clamp(size.Y, 8f, 120f)),
+                        new Vector2(Math.Clamp(measured.X, 1f, 1200f), Math.Clamp(measured.Y, 8f, 120f)),
                         mode);
                 }
             }
 
-            // 目标字体测出 0 或非有限值时，回退到默认字体
-            mode = TextRenderMode.BasicDefault;
+            // 测量失败时回退默认字体整串绘制
+            mode = TextRenderMode.BasicDefaultWholeString;
         }
 
         var defaultSize = ImGui.CalcTextSize(displayName);
@@ -771,13 +860,97 @@ public static class CustomPlateRenderer
         {
             return (
                 new Vector2(Math.Clamp(defaultSize.X, 1f, 1200f), Math.Clamp(defaultSize.Y, 8f, 120f)),
-                TextRenderMode.BasicDefault);
+                TextRenderMode.BasicDefaultWholeString);
         }
 
         // 极端兜底：即使默认字体也返回异常尺寸，合成有限安全尺寸防止后续几何 NaN
         float fallbackW = Math.Clamp(Math.Max(1, runeCount) * fontSize * 0.65f, fontSize, 800f);
         float fallbackH = Math.Clamp(fontSize, 10f, 60f);
-        return (new Vector2(fallbackW, fallbackH), TextRenderMode.BasicDefault);
+        return (new Vector2(fallbackW, fallbackH), TextRenderMode.BasicDefaultWholeString);
+    }
+
+    private static (uint[] Fill, uint[] Edge) GetOrComputePlateColors(
+        NameplateProfile profile,
+        int runeCount,
+        Palette palette)
+    {
+        bool animated = EffectRenderer.IsAnimated(profile);
+        int fillMode = EffectRenderer.NormalizeFillMode(profile.FillMode);
+        int edgeMode = EffectRenderer.NormalizeEdgeMode(profile.EdgeMode);
+        float edgeIntensity = EffectRenderer.NormalizeEdgeIntensity(profile.EdgeIntensity);
+        float speed = float.IsFinite(profile.FlowSpeed) ? Math.Clamp(profile.FlowSpeed, 0.1f, 5.0f) : 1.0f;
+
+        var key = new PlateColorCacheKey(
+            runeCount,
+            (int)EffectRenderer.NormalizeEffect(profile.EffectId),
+            palette.ContentHash,
+            fillMode,
+            fillMode == 1 ? (profile.FillColorHex ?? string.Empty) : string.Empty,
+            profile.EdgeEnabled,
+            profile.EdgeEnabled ? edgeMode : -1,
+            (profile.EdgeEnabled && edgeMode == 1) ? (profile.EdgeColorHex ?? string.Empty) : string.Empty,
+            profile.EdgeEnabled ? (int)MathF.Round(edgeIntensity * 1000f) : 0,
+            animated ? (int)MathF.Round(speed * 100f) : 0);
+
+        if (!animated)
+        {
+            if (StaticColorCache.TryGetValue(key, out var cached))
+                return cached;
+
+            var computed = ComputePlateColorArrays(profile, runeCount, palette);
+            if (StaticColorCache.Count >= MaxStaticColorCacheEntries)
+                StaticColorCache.Clear();
+            StaticColorCache[key] = computed;
+            return computed;
+        }
+
+        long frame = EffectClock.ElapsedMs / 16;
+        if (frame != lastAnimatedColorFrame)
+        {
+            AnimatedColorCache.Clear();
+            lastAnimatedColorFrame = frame;
+        }
+
+        var animKey = (key, frame);
+        if (AnimatedColorCache.TryGetValue(animKey, out var cachedAnim))
+            return cachedAnim;
+
+        var computedAnim = ComputePlateColorArrays(profile, runeCount, palette);
+        AnimatedColorCache[animKey] = computedAnim;
+        return computedAnim;
+    }
+
+    private static (uint[] Fill, uint[] Edge) ComputePlateColorArrays(
+        NameplateProfile profile,
+        int runeCount,
+        Palette palette)
+    {
+        Vector3[]? rented = null;
+        Span<Vector3> fillRgb = runeCount <= StackAllocColorLimit
+            ? stackalloc Vector3[runeCount]
+            : (rented = ArrayPool<Vector3>.Shared.Rent(runeCount * 2)).AsSpan(0, runeCount);
+        Span<Vector3> edgeRgb = runeCount <= StackAllocColorLimit
+            ? stackalloc Vector3[runeCount]
+            : rented!.AsSpan(runeCount, runeCount);
+
+        try
+        {
+            EffectRenderer.ComputePlateColors(profile, runeCount, palette, fillRgb, edgeRgb);
+
+            var fillCols = new uint[runeCount];
+            var edgeCols = new uint[runeCount];
+            for (int i = 0; i < runeCount; i++)
+            {
+                fillCols[i] = ToImColor(fillRgb[i], 1.0f);
+                edgeCols[i] = ToImColor(edgeRgb[i], 1.0f);
+            }
+            return (fillCols, edgeCols);
+        }
+        finally
+        {
+            if (rented != null)
+                ArrayPool<Vector3>.Shared.Return(rented);
+        }
     }
 
     private static void DrawStyledText(
@@ -785,23 +958,90 @@ public static class CustomPlateRenderer
         TextRenderMode mode,
         ImFontPtr font,
         float fontSize,
+        float scale,
+        float letterSpacing,
+        float outlineOffset,
+        bool edgeEnabled,
+        bool simulateItalic,
         string displayName,
+        int runeCount,
+        ReadOnlySpan<float> runeAdvances,
         Vector2 origin,
-        Vector2 shadowOffset,
-        uint textCol,
-        uint shadowCol)
+        uint[] fillColors,
+        uint[] edgeColors)
     {
-        if ((mode is TextRenderMode.SystemItalic or TextRenderMode.DefaultFontWholeString)
+        if (fillColors.Length == 0 || edgeColors.Length == 0)
+            return;
+
+        if ((mode is TextRenderMode.SelectedFontPerChar or TextRenderMode.DefaultFontPerChar)
             && !font.IsNull
-            && font.IsLoaded())
+            && font.IsLoaded()
+            && runeAdvances.Length >= runeCount)
         {
-            drawList.AddText(font, fontSize, origin + shadowOffset, shadowCol, displayName);
-            drawList.AddText(font, fontSize, origin, textCol, displayName);
+            float baseY = simulateItalic
+                ? origin.Y + 0.125f * scale * Math.Max(0, runeCount - 1)
+                : origin.Y;
+            float curX = origin.X;
+            int idx = 0;
+            Span<byte> utf8 = stackalloc byte[4];
+
+            foreach (var rune in displayName.EnumerateRunes())
+            {
+                if (idx >= runeCount)
+                    break;
+
+                int len = rune.EncodeToUtf8(utf8);
+                ReadOnlySpan<byte> slice = utf8[..len];
+                float charY = simulateItalic ? baseY - 0.25f * scale * idx : baseY;
+                var charPos = new Vector2(curX, charY);
+
+                if (float.IsFinite(charPos.X) && float.IsFinite(charPos.Y))
+                {
+                    uint fillCol = fillColors[Math.Min(idx, fillColors.Length - 1)];
+                    if (edgeEnabled)
+                    {
+                        uint edgeCol = edgeColors[Math.Min(idx, edgeColors.Length - 1)];
+                        DrawFourWayOutline(drawList, font, fontSize, charPos, outlineOffset, edgeCol, slice);
+                    }
+                    drawList.AddText(font, fontSize, charPos, fillCol, slice);
+                }
+
+                float adv = runeAdvances[idx];
+                if (float.IsFinite(adv) && adv > 0f)
+                    curX += adv + letterSpacing;
+                idx++;
+            }
             return;
         }
 
-        drawList.AddText(origin + shadowOffset, shadowCol, displayName);
-        drawList.AddText(origin, textCol, displayName);
+        // 回退整串绘制（安全兜底，无逐字符调用）
+        if (edgeEnabled)
+        {
+            uint edgeCol = edgeColors[0];
+            drawList.AddText(origin + new Vector2(-outlineOffset, 0f), edgeCol, displayName);
+            drawList.AddText(origin + new Vector2(outlineOffset, 0f), edgeCol, displayName);
+            drawList.AddText(origin + new Vector2(0f, -outlineOffset), edgeCol, displayName);
+            drawList.AddText(origin + new Vector2(0f, outlineOffset), edgeCol, displayName);
+        }
+        drawList.AddText(origin, fillColors[0], displayName);
+    }
+
+    private static void DrawFourWayOutline(
+        ImDrawListPtr drawList,
+        ImFontPtr font,
+        float fontSize,
+        Vector2 pos,
+        float offset,
+        uint edgeCol,
+        ReadOnlySpan<byte> slice)
+    {
+        if (!float.IsFinite(offset) || offset <= 0.05f)
+            return;
+
+        drawList.AddText(font, fontSize, pos + new Vector2(-offset, 0f), edgeCol, slice);
+        drawList.AddText(font, fontSize, pos + new Vector2(offset, 0f), edgeCol, slice);
+        drawList.AddText(font, fontSize, pos + new Vector2(0f, -offset), edgeCol, slice);
+        drawList.AddText(font, fontSize, pos + new Vector2(0f, offset), edgeCol, slice);
     }
 
     private static unsafe bool CanRenderAllRunes(ImFontPtr font, string text)

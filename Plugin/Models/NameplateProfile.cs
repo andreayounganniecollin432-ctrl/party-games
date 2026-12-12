@@ -230,6 +230,31 @@ public class NameplateProfile
     public string PlateEndHex { get; set; } = "#7B2CBF";
 
     /// <summary>
+    /// 自定义铭牌字体 ID（builtin-oswald-italic / builtin-orbitron / builtin-rajdhani / system-arial-italic / user:&lt;文件名&gt;）
+    /// </summary>
+    public string PlateFontId { get; set; } = "builtin-oswald-italic";
+
+    /// <summary>
+    /// 自定义铭牌字号倍率（0.7 ~ 1.6，乘在现有 fontSize 上）
+    /// </summary>
+    public float PlateFontScale { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 自定义铭牌字间距（-2 ~ +8 px）
+    /// </summary>
+    public float PlateLetterSpacing { get; set; } = 0f;
+
+    /// <summary>
+    /// 自定义铭牌是否启用斜体（内置斜体字体本身即为斜体；对非斜体字体用微错位模拟）
+    /// </summary>
+    public bool PlateFontItalic { get; set; } = true;
+
+    /// <summary>
+    /// 自定义铭牌文字描边宽度（1 ~ 3 px，描边偏移量）
+    /// </summary>
+    public int PlateOutlineWidth { get; set; } = 1;
+
+    /// <summary>
     /// 更新时间戳（UTC 秒）
     /// </summary>
     public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

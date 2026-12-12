@@ -163,6 +163,44 @@ public static class EffectRenderer
         return builtAnim;
     }
 
+    /// <summary>
+    /// 供自定义铭牌（CustomPlateRenderer）复用的逐字符取色入口。
+    /// 直接复用与普通名牌完全一致的 FillMode / EdgeEnabled / EdgeMode / EdgeIntensity / TextEffect 算法，
+    /// 杜绝两套取色逻辑漂移。
+    /// </summary>
+    public static void ComputePlateColors(
+        NameplateProfile p,
+        int runeCount,
+        Palette palette,
+        Span<Vector3> fill,
+        Span<Vector3> edge)
+    {
+        if (p == null || runeCount <= 0)
+            return;
+
+        int n = Math.Min(runeCount, Math.Min(fill.Length, edge.Length));
+        if (n <= 0)
+            return;
+
+        if (p.EffectId < 0)
+            p.Migrate();
+
+        var effect = NormalizeEffect(p.EffectId);
+        int fillMode = NormalizeFillMode(p.FillMode);
+        bool edgeEnabled = p.EdgeEnabled;
+        int edgeMode = NormalizeEdgeMode(p.EdgeMode);
+        var fillRgb = ColorHelper.HexToVector3(NormalizeHexOrDefault(p.FillColorHex, DefaultFillColorHex));
+        var edgeRgb = ColorHelper.HexToVector3(NormalizeHexOrDefault(p.EdgeColorHex, DefaultEdgeColorHex));
+        float edgeIntensity = NormalizeEdgeIntensity(p.EdgeIntensity);
+        float speed = float.IsFinite(p.FlowSpeed) ? Math.Clamp(p.FlowSpeed, 0.1f, 5.0f) : 1.0f;
+
+        ComputeColorsCore(
+            effect, n, speed, palette,
+            fillMode, fillRgb,
+            edgeEnabled, edgeMode, edgeRgb, edgeIntensity,
+            fill[..n], edge[..n]);
+    }
+
     private static SeString BuildCore(
         TextEffect effect,
         string text,
@@ -186,15 +224,27 @@ public static class EffectRenderer
             ? stackalloc uint[n]
             : MemoryMarshal.Cast<int, uint>(rented!.AsSpan(n, n));
 
-        // 仅在启用描边且 EdgeMode == 0 时保留主色阶段浮点 RGB，避免 uint->byte->float 缩放引入量化误差
-        int rgbLen = (edgeEnabled && edgeMode == 0) ? n : 0;
-        Span<Vector3> fgRgb = rgbLen <= StackAllocLimit
-            ? stackalloc Vector3[rgbLen]
-            : (rentedRgb = ArrayPool<Vector3>.Shared.Rent(rgbLen)).AsSpan(0, rgbLen);
+        Span<Vector3> fillRgbBuf = n <= StackAllocLimit
+            ? stackalloc Vector3[n]
+            : (rentedRgb = ArrayPool<Vector3>.Shared.Rent(n * 2)).AsSpan(0, n);
+        Span<Vector3> edgeRgbBuf = n <= StackAllocLimit
+            ? stackalloc Vector3[n]
+            : rentedRgb!.AsSpan(n, n);
 
         try
         {
-            Compute(effect, n, speed, palette, fillMode, fillRgb, edgeEnabled, edgeMode, edgeRgb, edgeIntensity, fg, fgRgb, edge);
+            ComputeColorsCore(
+                effect, n, speed, palette,
+                fillMode, fillRgb,
+                edgeEnabled, edgeMode, edgeRgb, edgeIntensity,
+                fillRgbBuf, edgeRgbBuf);
+
+            for (int i = 0; i < n; i++)
+            {
+                fg[i] = PaletteUtil.ToRgba(fillRgbBuf[i]);
+                edge[i] = PaletteUtil.ToRgba(edgeRgbBuf[i]);
+            }
+
             return Emit(text, fg, edge);
         }
         finally
@@ -206,7 +256,10 @@ public static class EffectRenderer
         }
     }
 
-    private static void Compute(
+    /// <summary>
+    /// 普通名牌与自定义铭牌共用的唯一取色核心（输出 0~1 有限 RGB）。
+    /// </summary>
+    private static void ComputeColorsCore(
         TextEffect effect,
         int n,
         float speed,
@@ -217,57 +270,57 @@ public static class EffectRenderer
         int edgeMode,
         Vector3 edgeRgb,
         float edgeIntensity,
-        Span<uint> fg,
-        Span<Vector3> fgRgb,
-        Span<uint> edge)
+        Span<Vector3> fillOut,
+        Span<Vector3> edgeOut)
     {
         double t = EffectClock.Seconds;
 
-        // 阶段 A：只算主色
-        bool needFgRgb = edgeEnabled && edgeMode == 0;
+        // 阶段 A：主色
         if (fillMode == 1)
         {
-            fg.Fill(PaletteUtil.ToRgba(fillRgb));
-            if (needFgRgb)
-                fgRgb.Fill(fillRgb);
+            var clampedFill = ClampRgb(fillRgb);
+            fillOut.Fill(clampedFill);
         }
         else
         {
             for (int i = 0; i < n; i++)
             {
-                var c = SampleEffect(effect, i, n, t, speed, palette);
-                fg[i] = PaletteUtil.ToRgba(c);
-                if (needFgRgb)
-                    fgRgb[i] = c;
+                fillOut[i] = ClampRgb(SampleEffect(effect, i, n, t, speed, palette));
             }
         }
 
-        // 阶段 B：主色算完之后，独立计算描边
+        // 阶段 B：描边
         // 游戏强制绘制描边，无法彻底关闭；EdgeEnabled == false 时让描边色 = 主色，视觉上隐形。
         if (!edgeEnabled)
         {
-            fg.CopyTo(edge);
+            fillOut.CopyTo(edgeOut);
             return;
         }
 
         if (edgeMode == 0)
         {
             for (int i = 0; i < n; i++)
-                edge[i] = PaletteUtil.ToRgba(fgRgb[i] * edgeIntensity);
+                edgeOut[i] = ClampRgb(fillOut[i] * edgeIntensity);
         }
         else if (edgeMode == 1)
         {
-            edge.Fill(PaletteUtil.ToRgba(edgeRgb * edgeIntensity));
+            edgeOut.Fill(ClampRgb(edgeRgb * edgeIntensity));
         }
         else
         {
             float edgeSpeed = speed * 0.6f;
             for (int i = 0; i < n; i++)
             {
-                var e = SampleEffect(effect, i + 3, n, t, edgeSpeed, palette) * edgeIntensity;
-                edge[i] = PaletteUtil.ToRgba(e);
+                edgeOut[i] = ClampRgb(SampleEffect(effect, i + 3, n, t, edgeSpeed, palette) * edgeIntensity);
             }
         }
+    }
+
+    private static Vector3 ClampRgb(Vector3 rgb)
+    {
+        if (!float.IsFinite(rgb.X) || !float.IsFinite(rgb.Y) || !float.IsFinite(rgb.Z))
+            return Vector3.One;
+        return Vector3.Clamp(rgb, Vector3.Zero, Vector3.One);
     }
 
     /// <summary>

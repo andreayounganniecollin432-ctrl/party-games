@@ -12,6 +12,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets\Fonts\*.ttf">
+      <LogicalName>%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Assets\Stickers\*.png" />
     <EmbeddedResource Include="Assets\plate-cat-white.png">
       <LogicalName>plate-cat-white.png</LogicalName>

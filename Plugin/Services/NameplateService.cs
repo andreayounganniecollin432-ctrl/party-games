@@ -25,7 +25,7 @@ public class NameplateService : IDisposable
     private readonly StickerManager stickerManager;
     private readonly SyncClient syncClient;
     private readonly Configuration config;
-    private readonly IFontHandle? italicFontHandle;
+    private readonly PlateFontManager? plateFontManager;
 
     /// <summary>当前视野内是否存在使用动画特效的玩家名牌。</summary>
     public bool HasAnimatedProfile { get; private set; }
@@ -38,7 +38,7 @@ public class NameplateService : IDisposable
         StickerManager stickerManager,
         SyncClient syncClient,
         Configuration config,
-        IFontHandle? italicFontHandle = null)
+        PlateFontManager? plateFontManager = null)
     {
         this.namePlateGui = namePlateGui;
         this.objectTable = objectTable;
@@ -47,7 +47,7 @@ public class NameplateService : IDisposable
         this.stickerManager = stickerManager;
         this.syncClient = syncClient;
         this.config = config;
-        this.italicFontHandle = italicFontHandle;
+        this.plateFontManager = plateFontManager;
 
         this.namePlateGui.OnNamePlateUpdate += OnNamePlateUpdate;
     }
@@ -160,7 +160,16 @@ public class NameplateService : IDisposable
                 var displayName = string.IsNullOrWhiteSpace(profile.CustomName)
                     ? pc.Name.TextValue
                     : profile.CustomName;
-                CustomPlateRenderer.Draw(drawList, npCenter, displayName, profile, italicFontHandle, realHalfW);
+                bool isInherentlyItalic = false;
+                var plateFontHandle = plateFontManager?.GetFontHandle(profile.PlateFontId, out isInherentlyItalic);
+                CustomPlateRenderer.Draw(
+                    drawList,
+                    npCenter,
+                    displayName,
+                    profile,
+                    plateFontHandle,
+                    realHalfW,
+                    isInherentlyItalic);
             }
 
             if (!showSticker && !showParticles)
