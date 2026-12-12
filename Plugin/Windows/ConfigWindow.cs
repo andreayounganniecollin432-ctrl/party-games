@@ -240,7 +240,10 @@ public class ConfigWindow : Window
             p.CustomStickerBase64?.Length ?? 0,
             p.PlateEnabled, p.PlateThemeId ?? string.Empty, p.PlateStyle,
             p.PlateOpacity, p.PlateScale, p.PlateOffsetX, p.PlateOffsetY,
-            p.PlateGlowHex ?? string.Empty, p.PlateStartHex ?? string.Empty, p.PlateEndHex ?? string.Empty);
+            p.PlateGlowHex ?? string.Empty, p.PlateStartHex ?? string.Empty, p.PlateEndHex ?? string.Empty,
+            p.PlateCornerRadius, p.PlateOutlineWidth, p.PlateOutlineGap, p.PlateInnerOutlineWidth,
+            p.PlateFillHex ?? string.Empty, p.PlateOutlineHex ?? string.Empty, p.PlateInnerOutlineHex ?? string.Empty,
+            p.PlateShowPaws, p.PlatePawScale, p.PlatePawHex ?? string.Empty);
     }
 
     /// <summary>配置有变化就自动保存并同步，节流 0.8 秒；关闭窗口时强制同步一次。</summary>
@@ -288,9 +291,9 @@ public class ConfigWindow : Window
             SaveAndSync();
         }
 
-        // 底板样式：贴图（固定配色）/ 程序化（可用起止色调色）
-        int plateStyle = Math.Clamp(p.PlateStyle, 0, 1);
-        string[] plateStyles = ["美术贴图（固定配色）", "程序化渐变（可调色）"];
+        // 底板样式：贴图（固定配色）/ 程序化（可用起止色调色）/ 矢量绘制（任意缩放清晰、参数可调）
+        int plateStyle = Math.Clamp(p.PlateStyle, 0, 2);
+        string[] plateStyles = ["美术贴图（固定配色）", "程序化渐变（可调色）", "矢量绘制（清晰、可调）"];
         if (ImGui.Combo("底板样式", ref plateStyle, plateStyles, plateStyles.Length))
         {
             p.PlateStyle = plateStyle;
@@ -309,7 +312,58 @@ public class ConfigWindow : Window
             ImGui.TextDisabled("(降低可透出血条/小队)");
         }
 
-        if (plateStyle == 1)
+        if (plateStyle == 2)
+        {
+            ImGui.TextDisabled("矢量模式全程由几何图元实时绘制，任意缩放不模糊、无位图锯齿。");
+
+            var cornerRadius = p.PlateCornerRadius;
+            if (ImGui.SliderFloat("圆角半径", ref cornerRadius, 0f, 1f, "%.2f"))
+                p.PlateCornerRadius = cornerRadius;
+
+            var outerWidth = p.PlateOutlineWidth;
+            if (ImGui.SliderFloat("外描边粗细", ref outerWidth, 1f, 6f, "%.1f px"))
+                p.PlateOutlineWidth = outerWidth;
+
+            var innerWidth = p.PlateInnerOutlineWidth;
+            if (ImGui.SliderFloat("内描边粗细", ref innerWidth, 0f, 4f, "%.1f px"))
+                p.PlateInnerOutlineWidth = innerWidth;
+
+            var outlineGap = p.PlateOutlineGap;
+            if (ImGui.SliderFloat("内外描边间距", ref outlineGap, 0f, 6f, "%.1f px"))
+                p.PlateOutlineGap = outlineGap;
+
+            var fillCol = ColorHelper.HexToVector3(
+                string.IsNullOrWhiteSpace(p.PlateFillHex) ? "#FFFFFF" : p.PlateFillHex);
+            if (ImGui.ColorEdit3("主体填充色", ref fillCol))
+                p.PlateFillHex = ColorHelper.Vector3ToHex(fillCol);
+
+            var outerCol = ColorHelper.HexToVector3(
+                string.IsNullOrWhiteSpace(p.PlateOutlineHex) ? "#FFB6D5" : p.PlateOutlineHex);
+            if (ImGui.ColorEdit3("外描边色", ref outerCol))
+                p.PlateOutlineHex = ColorHelper.Vector3ToHex(outerCol);
+
+            var innerCol = ColorHelper.HexToVector3(
+                string.IsNullOrWhiteSpace(p.PlateInnerOutlineHex) ? "#FF7FA8" : p.PlateInnerOutlineHex);
+            if (ImGui.ColorEdit3("内描边色", ref innerCol))
+                p.PlateInnerOutlineHex = ColorHelper.Vector3ToHex(innerCol);
+
+            var showPaws = p.PlateShowPaws;
+            if (ImGui.Checkbox("显示猫爪", ref showPaws))
+                p.PlateShowPaws = showPaws;
+
+            if (p.PlateShowPaws)
+            {
+                var pawScale = p.PlatePawScale;
+                if (ImGui.SliderFloat("猫爪大小", ref pawScale, 0.5f, 2.0f, "%.2fx"))
+                    p.PlatePawScale = pawScale;
+
+                var pawCol = ColorHelper.HexToVector3(
+                    string.IsNullOrWhiteSpace(p.PlatePawHex) ? "#FF8FB8" : p.PlatePawHex);
+                if (ImGui.ColorEdit3("猫爪颜色", ref pawCol))
+                    p.PlatePawHex = ColorHelper.Vector3ToHex(pawCol);
+            }
+        }
+        else if (plateStyle == 1)
         {
             var startCol = ColorHelper.HexToVector3(
                 string.IsNullOrWhiteSpace(p.PlateStartHex) ? "#D63BFF" : p.PlateStartHex);
@@ -341,14 +395,17 @@ public class ConfigWindow : Window
                 p.PlateThemeId = themes[themeIdx].Id;
             }
 
-            ImGui.TextDisabled("贴图模式配色固定；切到「程序化渐变」才能调起止色。");
+            ImGui.TextDisabled("贴图模式配色固定；切到「程序化渐变」或「矢量绘制」可自定义配色。");
         }
 
-        var glowCol = ColorHelper.HexToVector3(
-            string.IsNullOrWhiteSpace(p.PlateGlowHex) ? "#FF6AF0" : p.PlateGlowHex);
-        if (ImGui.ColorEdit3("发光色", ref glowCol))
+        if (plateStyle != 2)
         {
-            p.PlateGlowHex = ColorHelper.Vector3ToHex(glowCol);
+            var glowCol = ColorHelper.HexToVector3(
+                string.IsNullOrWhiteSpace(p.PlateGlowHex) ? "#FF6AF0" : p.PlateGlowHex);
+            if (ImGui.ColorEdit3("发光色", ref glowCol))
+            {
+                p.PlateGlowHex = ColorHelper.Vector3ToHex(glowCol);
+            }
         }
 
         var plateScale = p.PlateScale;

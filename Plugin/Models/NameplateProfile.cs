@@ -190,7 +190,7 @@ public class NameplateProfile
     public string PlateThemeId { get; set; } = "cat-white";
 
     /// <summary>
-    /// 自定义铭牌底板样式：0 = 美术贴图，1 = 程序化渐变
+    /// 自定义铭牌底板样式：0 = 美术贴图，1 = 程序化渐变，2 = 矢量绘制
     /// </summary>
     public int PlateStyle { get; set; } = 0;
 
@@ -228,6 +228,56 @@ public class NameplateProfile
     /// 程序化铭牌底板渐变终点色（Hex）
     /// </summary>
     public string PlateEndHex { get; set; } = "#7B2CBF";
+
+    /// <summary>
+    /// 矢量铭牌圆角半径占高度一半的比例（0 ~ 1，1 = 完全胶囊）
+    /// </summary>
+    public float PlateCornerRadius { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 矢量铭牌外描边粗细（1 ~ 6 px）
+    /// </summary>
+    public float PlateOutlineWidth { get; set; } = 2.0f;
+
+    /// <summary>
+    /// 矢量铭牌外描边内侧到内描边的间距（0 ~ 6 px）
+    /// </summary>
+    public float PlateOutlineGap { get; set; } = 2.0f;
+
+    /// <summary>
+    /// 矢量铭牌内描边粗细（0 ~ 4 px，0 = 不画）
+    /// </summary>
+    public float PlateInnerOutlineWidth { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 矢量铭牌主体填充色（Hex）
+    /// </summary>
+    public string PlateFillHex { get; set; } = "#FFFFFF";
+
+    /// <summary>
+    /// 矢量铭牌外描边色（Hex，淡粉）
+    /// </summary>
+    public string PlateOutlineHex { get; set; } = "#FFB6D5";
+
+    /// <summary>
+    /// 矢量铭牌内描边色（Hex，深粉）
+    /// </summary>
+    public string PlateInnerOutlineHex { get; set; } = "#FF7FA8";
+
+    /// <summary>
+    /// 矢量铭牌是否绘制左右猫爪装饰
+    /// </summary>
+    public bool PlateShowPaws { get; set; } = true;
+
+    /// <summary>
+    /// 矢量铭牌猫爪大小倍率（0.5 ~ 2.0）
+    /// </summary>
+    public float PlatePawScale { get; set; } = 1.0f;
+
+    /// <summary>
+    /// 矢量铭牌猫爪颜色（Hex）
+    /// </summary>
+    public string PlatePawHex { get; set; } = "#FF8FB8";
 
     /// <summary>
     /// 更新时间戳（UTC 秒）
