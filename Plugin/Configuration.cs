@@ -85,6 +85,19 @@ public class Configuration : IPluginConfiguration
     public string PlateGlowHex { get; set; } = "#FF6AF0";
 
     /// <summary>
+    /// 底板样式：0 = 美术贴图（固定配色，好看但起止色无效）；
+    ///           1 = 程序化渐变（可用「起始色 / 结束色」调色，但没有金属材质）。
+    /// </summary>
+    public int PlateStyle { get; set; } = 0;
+
+    /// <summary>
+    /// 底板不透明度 0.2 ~ 1.0。
+    /// 铭牌画在游戏 UI 之上，实心底板会盖住血条/小队/目标框；
+    /// 调低这个值可以让底下的游戏 UI 透出来。
+    /// </summary>
+    public float PlateOpacity { get; set; } = 1.0f;
+
+    /// <summary>
     /// 把老配置迁移到当前版本。返回 true 表示有改动，需要回写。
     /// </summary>
     public bool Migrate()

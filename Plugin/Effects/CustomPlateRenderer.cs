@@ -124,20 +124,23 @@ public static class CustomPlateRenderer
         BuildExpandedPolygon(geom, 3f * scale, poly);
         drawList.AddConvexPolyFilled(ref poly[0], 5, ToImColor(glowRgb, 0.06f));
 
-        // 2. 底板：优先用美术贴图（金属边 + 渐变 + 面板线都在图里），
-        //    没有贴图时回退到程序化多边形，保证任何情况下都有底板。
-        if (PlateTexture is { } plateTex)
+        // 2. 底板：PlateStyle 决定用美术贴图还是程序化渐变。
+        //    贴图 = 金属边/渐变/面板线都在图里，但配色固定；
+        //    程序化 = 可以用「起始色 / 结束色」调色，但没有材质细节。
+        float opacity = Math.Clamp(config.PlateOpacity, 0.2f, 1.0f);
+        bool useTexture = config.PlateStyle == 0 && PlateTexture is { } tex;
+        if (useTexture)
         {
-            DrawPlateTexture(drawList, geom, plateTex);
+            DrawPlateTexture(drawList, geom, PlateTexture!, opacity);
         }
         else
         {
             BuildExpandedPolygon(geom, 0f, poly);
             drawList.AddConvexPolyFilled(ref poly[0], 5,
-                ToImColor(Vector3.Lerp(startRgb, endRgb, 0.5f), BackingAlpha));
-            DrawGradientPlateBody(drawList, geom, startRgb, endRgb);
+                ToImColor(Vector3.Lerp(startRgb, endRgb, 0.5f), BackingAlpha * opacity));
+            DrawGradientPlateBody(drawList, geom, startRgb, endRgb, PlateBodyAlpha * opacity);
 
-            var borderCol = ToImColor(Vector3.Lerp(glowRgb, Vector3.One, 0.4f), 0.78f);
+            var borderCol = ToImColor(Vector3.Lerp(glowRgb, Vector3.One, 0.4f), 0.78f * opacity);
             drawList.AddPolyline(ref poly[0], 5, borderCol, ImDrawFlags.Closed, MathF.Max(1f, 1.25f * scale));
         }
 
@@ -225,7 +228,7 @@ public static class CustomPlateRenderer
     /// </summary>
     public static IDalamudTextureWrap? PlateTexture { get; set; }
 
-    private static void DrawPlateTexture(ImDrawListPtr dl, in PlateGeometry g, IDalamudTextureWrap tex)
+    private static void DrawPlateTexture(ImDrawListPtr dl, in PlateGeometry g, IDalamudTextureWrap tex, float opacity)
     {
         float w = g.XRightTop - g.XLeftTip;
         float h = g.YBot - g.YTop;
@@ -235,7 +238,7 @@ public static class CustomPlateRenderer
         var pMin = new Vector2(g.XLeftTip, g.YTop);
         var pMax = new Vector2(g.XLeftTip + w, g.YTop + h);
 
-        dl.AddImage(tex.Handle, pMin, pMax, new Vector2(0f, 0f), new Vector2(1f, 1f));
+        dl.AddImage(tex.Handle, pMin, pMax, new Vector2(0f, 0f), new Vector2(1f, 1f), ToImColor(Vector3.One, opacity));
     }
 
     /// <summary>
@@ -345,13 +348,14 @@ public static class CustomPlateRenderer
         ImDrawListPtr drawList,
         in PlateGeometry g,
         Vector3 startRgb,
-        Vector3 endRgb)
+        Vector3 endRgb,
+        float alpha)
     {
         float totalSpan = MathF.Max(1f, g.XRightTop - g.XLeftTip);
 
-        DrawGradientSegment(drawList, g, g.XLeftTip, g.XLeftShoulder, LeftBevelStrips, totalSpan, startRgb, endRgb);
-        DrawGradientSegment(drawList, g, g.XLeftShoulder, g.XRightBot, BodyStrips, totalSpan, startRgb, endRgb);
-        DrawGradientSegment(drawList, g, g.XRightBot, g.XRightTop, RightSlantStrips, totalSpan, startRgb, endRgb);
+        DrawGradientSegment(drawList, g, g.XLeftTip, g.XLeftShoulder, LeftBevelStrips, totalSpan, startRgb, endRgb, alpha);
+        DrawGradientSegment(drawList, g, g.XLeftShoulder, g.XRightBot, BodyStrips, totalSpan, startRgb, endRgb, alpha);
+        DrawGradientSegment(drawList, g, g.XRightBot, g.XRightTop, RightSlantStrips, totalSpan, startRgb, endRgb, alpha);
     }
 
     private static void DrawGradientSegment(
@@ -362,7 +366,8 @@ public static class CustomPlateRenderer
         int stripCount,
         float totalSpan,
         Vector3 startRgb,
-        Vector3 endRgb)
+        Vector3 endRgb,
+        float alpha)
     {
         if (segEnd - segStart <= 0.01f || stripCount <= 0)
             return;
@@ -373,7 +378,7 @@ public static class CustomPlateRenderer
             float x1 = segStart + (segEnd - segStart) * ((i + 1) / (float)stripCount);
 
             float tMid = Math.Clamp(((x0 + x1) * 0.5f - g.XLeftTip) / totalSpan, 0f, 1f);
-            uint col = ToImColor(Vector3.Lerp(startRgb, endRgb, tMid), PlateBodyAlpha);
+            uint col = ToImColor(Vector3.Lerp(startRgb, endRgb, tMid), alpha);
 
             var topLeft = new Vector2(x0, SampleTopY(g, x0));
             var topRight = new Vector2(x1, SampleTopY(g, x1));

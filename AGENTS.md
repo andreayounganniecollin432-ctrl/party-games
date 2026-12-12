@@ -59,6 +59,14 @@ dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="C:\Coral\
 8. `csproj` 里资源路径大小写要和磁盘一致（`Assets` 不是 `assets`，Linux CI 会区分）
 9. `WorldToScreen` 内部**已含** `MainViewport.Pos`，外层再加会双倍偏移
 10. `*.workers.dev` 在国内无代理网络下不可达（同步服务器要求玩家开代理）
+11. **贴图底板模式下 `PlateStartHex` / `PlateEndHex` 无效**：`CustomPlateRenderer.Draw`
+    有贴图时走 `DrawPlateTexture`（不传颜色），只有程序化路径才用起止色画渐变。
+    `PlateGlowHex` 两边都有效（火焰粒子 + 边缘底光）。
+    **已提供 `Configuration.PlateStyle`（0=贴图 / 1=程序化）切换**，UI 里叫「底板样式」，
+    选程序化才能调起止色。改铭牌配色相关代码前先确认走的是哪条路径
+12. **实心铭牌会盖住游戏原生 UI**（血条、小队、目标条）：`BackgroundDrawList` 在游戏 UI 之上，
+    这是 ImGui 层的固有限制，D3D 层也解决不了（Present 时所有 UI 都已画完）。
+    只能靠调偏移避开、或降低底板不透明度
 
 ## 当前状态
 

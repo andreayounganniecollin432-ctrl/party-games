@@ -100,7 +100,7 @@ $readme = @(
     "",
     "这是本地构建，不会推送、不影响线上玩家。"
 ) -join "`r`n"
-[System.IO.File]::WriteAllText((Join-Path $OutDir 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::WriteAllText((Join-Path $OutDir 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($true)))
 
 $dll = Get-Item (Join-Path $OutDir 'NameplateSync.dll')
 Write-Step "完成：$OutDir"

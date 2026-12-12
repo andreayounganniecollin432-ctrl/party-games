@@ -275,20 +275,50 @@ public class ConfigWindow : Window
             plugin.RequestNameplateRedraw();
         }
 
-        var startCol = ColorHelper.HexToVector3(
-            string.IsNullOrWhiteSpace(config.PlateStartHex) ? "#D63BFF" : config.PlateStartHex);
-        if (ImGui.ColorEdit3("起点色", ref startCol))
+        // 底板样式：贴图（固定配色）/ 程序化（可用起止色调色）
+        int plateStyle = Math.Clamp(config.PlateStyle, 0, 1);
+        string[] plateStyles = ["美术贴图（固定配色）", "程序化渐变（可调色）"];
+        if (ImGui.Combo("底板样式", ref plateStyle, plateStyles, plateStyles.Length))
         {
-            config.PlateStartHex = ColorHelper.Vector3ToHex(startCol);
+            config.PlateStyle = plateStyle;
             customPlateDirty = true;
         }
 
-        var endCol = ColorHelper.HexToVector3(
-            string.IsNullOrWhiteSpace(config.PlateEndHex) ? "#7B2CBF" : config.PlateEndHex);
-        if (ImGui.ColorEdit3("终点色", ref endCol))
+        // 不透明度：铭牌画在游戏 UI 之上，实心会盖住血条 / 小队 / 目标框，
+        // 调低可以让底下的游戏 UI 透出来
+        var plateOpacity = config.PlateOpacity;
+        if (ImGui.SliderFloat("底板不透明度", ref plateOpacity, 0.2f, 1.0f, "%.2f"))
         {
-            config.PlateEndHex = ColorHelper.Vector3ToHex(endCol);
+            config.PlateOpacity = plateOpacity;
             customPlateDirty = true;
+        }
+        if (config.PlateOpacity < 0.95f)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled("(降低可透出血条/小队)");
+        }
+
+        if (config.PlateStyle == 1)
+        {
+            var startCol = ColorHelper.HexToVector3(
+                string.IsNullOrWhiteSpace(config.PlateStartHex) ? "#D63BFF" : config.PlateStartHex);
+            if (ImGui.ColorEdit3("起点色", ref startCol))
+            {
+                config.PlateStartHex = ColorHelper.Vector3ToHex(startCol);
+                customPlateDirty = true;
+            }
+
+            var endCol = ColorHelper.HexToVector3(
+                string.IsNullOrWhiteSpace(config.PlateEndHex) ? "#7B2CBF" : config.PlateEndHex);
+            if (ImGui.ColorEdit3("终点色", ref endCol))
+            {
+                config.PlateEndHex = ColorHelper.Vector3ToHex(endCol);
+                customPlateDirty = true;
+            }
+        }
+        else
+        {
+            ImGui.TextDisabled("贴图模式配色固定；切到「程序化渐变」才能调起止色。");
         }
 
         var glowCol = ColorHelper.HexToVector3(
