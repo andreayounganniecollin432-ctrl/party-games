@@ -23,6 +23,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly INamePlateGui namePlateGui;
     private readonly IClientState clientState;
     private readonly IObjectTable objectTable;
+    /// <summary>D3D 渲染层 hook Present 需要用。</summary>
+    private readonly IGameInteropProvider interopProvider;
 
     private readonly Configuration config;
     private readonly WindowSystem windowSystem = new("NameplateSync");
@@ -43,6 +45,7 @@ public sealed class Plugin : IDalamudPlugin
         IObjectTable objectTable,
         IClientState clientState,
         IGameGui gameGui,
+        IGameInteropProvider interopProvider,
         IPluginLog log)
     {
         this.pluginInterface = pluginInterface;
@@ -50,6 +53,7 @@ public sealed class Plugin : IDalamudPlugin
         this.namePlateGui = namePlateGui;
         this.clientState = clientState;
         this.objectTable = objectTable;
+        this.interopProvider = interopProvider;
 
         config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         (config.MyProfile ??= new NameplateProfile()).Migrate();
