@@ -42,6 +42,9 @@ public sealed class PlateFontManager : IDisposable
         new("builtin-fredoka", "奶糖圆体 (Fredoka)", "plate-fredoka.ttf", false),
         new("builtin-quicksand", "轻盈圆润 (Quicksand)", "plate-quicksand.ttf", false),
         new("builtin-comicneue", "可爱手写 (Comic Neue)", "plate-comicneue.ttf", false),
+        // 唯一含中文字形的内置字体：已子集化到 GB2312 一级字库 3755 字，1.03MB
+        // （原字体 3.27MB）。中文名想圆润只能靠它。
+        new("builtin-mplus-rounded", "中文圆体 (M PLUS Rounded)", "plate-mplus-rounded.ttf", false),
     ];
 
     private readonly IDalamudPluginInterface pluginInterface;
