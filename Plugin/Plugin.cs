@@ -35,7 +35,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly NameplateService nameplateService;
     private readonly ConfigWindow configWindow;
     private readonly IFontHandle? italicPlateFontHandle;
-    private readonly D3DRenderLayer d3dRenderLayer;
+    private readonly D3DRenderLayer? d3dRenderLayer;
 
     private bool lastD3DLayerEnabled;
     private long lastRedrawMs = -16;
@@ -85,6 +85,26 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "打开 NameplateSync 玩家 ID 个性化与贴纸同步设置窗口"
         });
 
+        // 先把 D3D 层建出来，再订阅 Draw。
+        // 顺序反过来会有隐患：一旦 new D3DRenderLayer 抛异常，
+        // 构造函数中断但 OnDraw 已经挂上，之后每帧都会访问 null 字段。
+        try
+        {
+            d3dRenderLayer = new D3DRenderLayer(pluginInterface.UiBuilder, interopProvider, log);
+            d3dRenderLayer.Registry.Register(new TestTrianglePass(log));
+            lastD3DLayerEnabled = config.EnableD3DLayer;
+            if (config.EnableD3DLayer)
+            {
+                d3dRenderLayer.Start();
+            }
+        }
+        catch (Exception ex)
+        {
+            // 渲染层初始化失败不该拖垮整个插件：置空即可，SyncD3DLayerState 会跳过
+            log.Warning(ex, "D3D11 渲染层初始化失败，本次运行将禁用该功能。");
+            d3dRenderLayer = null;
+        }
+
         pluginInterface.UiBuilder.Draw += OnDraw;
         pluginInterface.UiBuilder.OpenConfigUi += OpenConfigUi;
         pluginInterface.UiBuilder.OpenMainUi += OpenConfigUi;
@@ -96,14 +116,6 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         syncClient.Start();
-
-        d3dRenderLayer = new D3DRenderLayer(pluginInterface.UiBuilder, interopProvider, log);
-        d3dRenderLayer.Registry.Register(new TestTrianglePass(log));
-        lastD3DLayerEnabled = config.EnableD3DLayer;
-        if (config.EnableD3DLayer)
-        {
-            d3dRenderLayer.Start();
-        }
     }
 
     private void OnLogin()
@@ -152,6 +164,12 @@ public sealed class Plugin : IDalamudPlugin
 
     private void SyncD3DLayerState()
     {
+        // d3dRenderLayer 可能为 null：
+        // 构造函数里 UiBuilder.Draw 的订阅在它创建之前，如果 new D3DRenderLayer 失败，
+        // 构造函数中断但 OnDraw 已经挂上，随后每帧都会调到这里。
+        if (d3dRenderLayer == null)
+            return;
+
         var desired = config.EnableD3DLayer;
         if (desired == lastD3DLayerEnabled)
             return;
@@ -251,7 +269,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenMainUi -= OpenConfigUi;
         commandManager.RemoveHandler(CommandName);
 
-        d3dRenderLayer.Dispose();
+        d3dRenderLayer?.Dispose();
         windowSystem.RemoveAllWindows();
         nameplateService.Dispose();
         syncClient.Dispose();
