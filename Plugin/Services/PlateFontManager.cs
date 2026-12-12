@@ -20,7 +20,7 @@ namespace NameplateSync.Services;
 /// </summary>
 public sealed class PlateFontManager : IDisposable
 {
-    public const string DefaultFontId = "builtin-mplus-rounded";
+    public const string DefaultFontId = "system-arial-italic";
     public const string SystemArialItalicId = "system-arial-italic";
     private const string SystemArialItalicPath = @"C:\Windows\Fonts\ariali.ttf";
     private const float AtlasFontSizePx = 26f;
