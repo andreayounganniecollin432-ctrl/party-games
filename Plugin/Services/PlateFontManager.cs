@@ -10,7 +10,7 @@ namespace NameplateSync.Services;
 
 /// <summary>
 /// 自定义铭牌字体管理器：
-/// 1) 从程序集内嵌资源直接通过内存字节数组加载 3 款开源 TTF 字体；
+/// 1) 从程序集内嵌资源直接通过内存字节数组加载 7 款开源 TTF 字体；
 /// 2) 保留系统斜体 C:\Windows\Fonts\ariali.ttf 作为兜底；
 /// 3) 扫描插件配置目录 fonts\*.ttf 支持用户自定义字体（启动时扫描 + 打开配置窗口/手动刷新时增量扫描）。
 /// </summary>
@@ -38,6 +38,10 @@ public sealed class PlateFontManager : IDisposable
         new("builtin-oswald-italic", "艺术斜体 (Oswald)", "plate-oswald-italic.ttf", true),
         new("builtin-orbitron", "科幻霓虹 (Orbitron)", "plate-orbitron.ttf", false),
         new("builtin-rajdhani", "紧凑窄体 (Rajdhani)", "plate-rajdhani.ttf", false),
+        new("builtin-baloo2", "软萌粗圆 (Baloo 2)", "plate-baloo2.ttf", false),
+        new("builtin-fredoka", "奶糖圆体 (Fredoka)", "plate-fredoka.ttf", false),
+        new("builtin-quicksand", "轻盈圆润 (Quicksand)", "plate-quicksand.ttf", false),
+        new("builtin-comicneue", "可爱手写 (Comic Neue)", "plate-comicneue.ttf", false),
     ];
 
     private readonly IDalamudPluginInterface pluginInterface;

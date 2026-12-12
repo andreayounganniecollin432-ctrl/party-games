@@ -86,8 +86,16 @@ public static class CustomPlateRenderer
     private enum TextRenderMode
     {
         SelectedFontPerChar,
+        MixedFontPerChar,
         DefaultFontPerChar,
         BasicDefaultWholeString,
+    }
+
+    private enum RuneFontSlot : byte
+    {
+        Skip = 0,
+        Selected = 1,
+        Fallback = 2,
     }
 
     private readonly record struct PlateGeometry(
@@ -201,53 +209,36 @@ public static class CustomPlateRenderer
             ? plateFontHandle.TryLock(out _)
             : null;
 
-        // 逐字符绘制前严格先用 CanRenderAllRunes 校验目标字体是否完整支持全部字符；
-        // 内嵌拉丁字体不含中文时会自动落到 UiBuilder.DefaultFont，仍不支持则降级整串 BasicDefaultWholeString。
-        ImFontPtr textFont = default;
-        TextRenderMode mode;
-        bool usingSelectedFont = false;
-        if (lockedFont != null
-            && !lockedFont.ImFont.IsNull
-            && lockedFont.ImFont.IsLoaded()
-            && CanRenderAllRunes(lockedFont.ImFont, displayName))
+        // 解析选中字体与回退字体（UiBuilder.DefaultFont 含完整中文字形，缺省再看 ImGui.GetFont()）。
+        // 不再整串一刀切回退，改为逐字符判定字形归属，支持中英混排混合渲染。
+        ImFontPtr selectedFont = (lockedFont != null && !lockedFont.ImFont.IsNull && lockedFont.ImFont.IsLoaded())
+            ? lockedFont.ImFont
+            : default;
+
+        ImFontPtr fallbackFont = default;
+        if (!UiBuilder.DefaultFont.IsNull && UiBuilder.DefaultFont.IsLoaded())
         {
-            textFont = lockedFont.ImFont;
-            mode = TextRenderMode.SelectedFontPerChar;
-            usingSelectedFont = true;
-        }
-        else if (!UiBuilder.DefaultFont.IsNull
-            && UiBuilder.DefaultFont.IsLoaded()
-            && CanRenderAllRunes(UiBuilder.DefaultFont, displayName))
-        {
-            textFont = UiBuilder.DefaultFont;
-            mode = TextRenderMode.DefaultFontPerChar;
+            fallbackFont = UiBuilder.DefaultFont;
         }
         else
         {
             var currentFont = ImGui.GetFont();
-            if (!currentFont.IsNull
-                && currentFont.IsLoaded()
-                && CanRenderAllRunes(currentFont, displayName))
-            {
-                textFont = currentFont;
-                mode = TextRenderMode.DefaultFontPerChar;
-            }
-            else
-            {
-                mode = TextRenderMode.BasicDefaultWholeString;
-            }
+            if (!currentFont.IsNull && currentFont.IsLoaded())
+                fallbackFont = currentFont;
         }
 
-        // 逐字符测量并做全量 IsFinite 校验；任意字符测量异常即刻降级为整串绘制
+        // 逐字符判定字体归属 + 测量步进宽（测量与绘制共享同一份 runeFontSlots 与 runeAdvances，保证完全一致）
+        Span<RuneFontSlot> runeFontSlots = stackalloc RuneFontSlot[runeCount];
         Span<float> runeAdvances = stackalloc float[runeCount];
-        var (textSize, effectiveMode) = MeasureDisplayText(
-            mode, textFont, fontSize, letterSpacing, displayName, runeCount, runeAdvances);
-        mode = effectiveMode;
-        if (mode == TextRenderMode.BasicDefaultWholeString)
-        {
-            textFont = default;
-            usingSelectedFont = false;
-        }
+        var (textSize, mode) = MeasureDisplayText(
+            selectedFont,
+            fallbackFont,
+            fontSize,
+            letterSpacing,
+            displayName,
+            runeCount,
+            runeFontSlots,
+            runeAdvances);
 
         LogDiagnosticEntry(displayName, runeCount, textSize, anchorScreenPos, fontSize, mode);
 
@@ -309,13 +300,15 @@ public static class CustomPlateRenderer
         var palette = PalettePresets.Resolve(profile);
         var (fillColors, edgeColors) = GetOrComputePlateColors(profile, runeCount, palette);
 
-        // 内置斜体字体本身已是斜体；非斜体字体（含中文回退字体）在开启 PlateFontItalic 时使用轻微错位模拟斜体感
-        bool simulateItalic = profile.PlateFontItalic && !(usingSelectedFont && isInherentlyItalic);
+        // 内置斜体字体全部命中时本身已是斜体；非斜体/混合/回退字体在开启 PlateFontItalic 时使用轻微错位模拟斜体感
+        bool simulateItalic = profile.PlateFontItalic
+            && !(mode == TextRenderMode.SelectedFontPerChar && isInherentlyItalic);
 
         DrawStyledText(
             drawList,
             mode,
-            textFont,
+            selectedFont,
+            fallbackFont,
             fontSize,
             scale,
             letterSpacing,
@@ -324,6 +317,7 @@ public static class CustomPlateRenderer
             simulateItalic,
             displayName,
             runeCount,
+            runeFontSlots,
             runeAdvances,
             textOrigin,
             fillColors,
@@ -930,63 +924,109 @@ public static class CustomPlateRenderer
         => float.IsFinite(size.X) && float.IsFinite(size.Y) && size.X > 0.5f && size.Y > 0.5f;
 
     private static (Vector2 Size, TextRenderMode EffectiveMode) MeasureDisplayText(
-        TextRenderMode mode,
-        ImFontPtr font,
+        ImFontPtr selectedFont,
+        ImFontPtr fallbackFont,
         float fontSize,
         float letterSpacing,
         string displayName,
         int runeCount,
+        Span<RuneFontSlot> runeFontSlots,
         Span<float> runeAdvances)
     {
-        if ((mode is TextRenderMode.SelectedFontPerChar or TextRenderMode.DefaultFontPerChar)
-            && !font.IsNull
-            && font.IsLoaded())
+        bool hasSelected = !selectedFont.IsNull && selectedFont.IsLoaded();
+        bool hasFallback = !fallbackFont.IsNull && fallbackFont.IsLoaded();
+
+        if ((hasSelected || hasFallback)
+            && runeFontSlots.Length >= runeCount
+            && runeAdvances.Length >= runeCount)
         {
             float totalW = 0f;
             float maxH = 0f;
             int idx = 0;
-            bool allValid = true;
+            int renderedCount = 0;
+            bool usedSelected = false;
+            bool usedFallback = false;
+            bool aborted = false;
             Span<byte> utf8 = stackalloc byte[4];
 
             foreach (var rune in displayName.EnumerateRunes())
             {
-                if (idx >= runeAdvances.Length)
+                if (idx >= runeCount)
                     break;
 
                 int len = rune.EncodeToUtf8(utf8);
-                var sz = ImGui.CalcTextSizeA(font, fontSize, float.MaxValue, 0f, (ReadOnlySpan<byte>)utf8[..len], out _);
-                // 任意字符测出 NaN / Infinity / 非正尺寸，立即放弃逐字符路径并回退整串绘制
-                if (!float.IsFinite(sz.X) || !float.IsFinite(sz.Y) || sz.X <= 0.1f || sz.Y <= 0.1f)
+                ReadOnlySpan<byte> slice = utf8[..len];
+
+                RuneFontSlot slot = RuneFontSlot.Skip;
+                Vector2 sz = default;
+
+                if (hasSelected && HasGlyph(selectedFont, rune))
                 {
-                    allValid = false;
-                    break;
+                    var candidate = ImGui.CalcTextSizeA(selectedFont, fontSize, float.MaxValue, 0f, slice, out _);
+                    if (float.IsFinite(candidate.X) && float.IsFinite(candidate.Y) && candidate.X > 0.1f && candidate.Y > 0.1f)
+                    {
+                        slot = RuneFontSlot.Selected;
+                        sz = candidate;
+                    }
                 }
 
-                runeAdvances[idx] = sz.X;
-                totalW += sz.X;
-                if (sz.Y > maxH)
-                    maxH = sz.Y;
+                if (slot == RuneFontSlot.Skip && hasFallback && HasGlyph(fallbackFont, rune))
+                {
+                    var candidate = ImGui.CalcTextSizeA(fallbackFont, fontSize, float.MaxValue, 0f, slice, out _);
+                    if (float.IsFinite(candidate.X) && float.IsFinite(candidate.Y) && candidate.X > 0.1f && candidate.Y > 0.1f)
+                    {
+                        slot = RuneFontSlot.Fallback;
+                        sz = candidate;
+                    }
+                    else
+                    {
+                        // 回退字体也测出异常尺寸，安全降级整串绘制
+                        aborted = true;
+                        break;
+                    }
+                }
+
+                runeFontSlots[idx] = slot;
+                if (slot == RuneFontSlot.Skip)
+                {
+                    runeAdvances[idx] = 0f;
+                }
+                else
+                {
+                    runeAdvances[idx] = sz.X;
+                    totalW += sz.X;
+                    if (sz.Y > maxH)
+                        maxH = sz.Y;
+                    renderedCount++;
+                    if (slot == RuneFontSlot.Selected) usedSelected = true;
+                    else usedFallback = true;
+                }
+
                 idx++;
             }
 
-            if (allValid && idx == runeCount)
+            if (!aborted && idx == runeCount && renderedCount > 0)
             {
-                if (runeCount > 1 && float.IsFinite(letterSpacing))
-                    totalW += letterSpacing * (runeCount - 1);
+                if (renderedCount > 1 && float.IsFinite(letterSpacing))
+                    totalW += letterSpacing * (renderedCount - 1);
 
                 var measured = new Vector2(totalW, maxH);
                 if (IsValidTextSize(measured))
                 {
+                    TextRenderMode resolvedMode = (usedSelected, usedFallback) switch
+                    {
+                        (true, true) => TextRenderMode.MixedFontPerChar,
+                        (true, false) => TextRenderMode.SelectedFontPerChar,
+                        _ => TextRenderMode.DefaultFontPerChar,
+                    };
                     return (
                         new Vector2(Math.Clamp(measured.X, 1f, 1200f), Math.Clamp(measured.Y, 8f, 120f)),
-                        mode);
+                        resolvedMode);
                 }
             }
-
-            // 测量失败时回退默认字体整串绘制
-            mode = TextRenderMode.BasicDefaultWholeString;
         }
 
+        // 兜底：无可用字形或测量异常时，回退默认字体整串绘制
         var defaultSize = ImGui.CalcTextSize(displayName);
         if (IsValidTextSize(defaultSize))
         {
@@ -1088,7 +1128,8 @@ public static class CustomPlateRenderer
     private static void DrawStyledText(
         ImDrawListPtr drawList,
         TextRenderMode mode,
-        ImFontPtr font,
+        ImFontPtr selectedFont,
+        ImFontPtr fallbackFont,
         float fontSize,
         float scale,
         float letterSpacing,
@@ -1097,6 +1138,7 @@ public static class CustomPlateRenderer
         bool simulateItalic,
         string displayName,
         int runeCount,
+        ReadOnlySpan<RuneFontSlot> runeFontSlots,
         ReadOnlySpan<float> runeAdvances,
         Vector2 origin,
         uint[] fillColors,
@@ -1105,9 +1147,8 @@ public static class CustomPlateRenderer
         if (fillColors.Length == 0 || edgeColors.Length == 0)
             return;
 
-        if ((mode is TextRenderMode.SelectedFontPerChar or TextRenderMode.DefaultFontPerChar)
-            && !font.IsNull
-            && font.IsLoaded()
+        if (mode is TextRenderMode.SelectedFontPerChar or TextRenderMode.MixedFontPerChar or TextRenderMode.DefaultFontPerChar
+            && runeFontSlots.Length >= runeCount
             && runeAdvances.Length >= runeCount)
         {
             float baseY = simulateItalic
@@ -1115,6 +1156,7 @@ public static class CustomPlateRenderer
                 : origin.Y;
             float curX = origin.X;
             int idx = 0;
+            int drawnIdx = 0;
             Span<byte> utf8 = stackalloc byte[4];
 
             foreach (var rune in displayName.EnumerateRunes())
@@ -1122,9 +1164,23 @@ public static class CustomPlateRenderer
                 if (idx >= runeCount)
                     break;
 
+                var slot = runeFontSlots[idx];
+                if (slot == RuneFontSlot.Skip)
+                {
+                    idx++;
+                    continue;
+                }
+
+                ImFontPtr glyphFont = slot == RuneFontSlot.Selected ? selectedFont : fallbackFont;
+                if (glyphFont.IsNull || !glyphFont.IsLoaded())
+                {
+                    idx++;
+                    continue;
+                }
+
                 int len = rune.EncodeToUtf8(utf8);
                 ReadOnlySpan<byte> slice = utf8[..len];
-                float charY = simulateItalic ? baseY - 0.25f * scale * idx : baseY;
+                float charY = simulateItalic ? baseY - 0.25f * scale * drawnIdx : baseY;
                 var charPos = new Vector2(curX, charY);
 
                 if (float.IsFinite(charPos.X) && float.IsFinite(charPos.Y))
@@ -1133,14 +1189,15 @@ public static class CustomPlateRenderer
                     if (edgeEnabled)
                     {
                         uint edgeCol = edgeColors[Math.Min(idx, edgeColors.Length - 1)];
-                        DrawFourWayOutline(drawList, font, fontSize, charPos, outlineOffset, edgeCol, slice);
+                        DrawFourWayOutline(drawList, glyphFont, fontSize, charPos, outlineOffset, edgeCol, slice);
                     }
-                    drawList.AddText(font, fontSize, charPos, fillCol, slice);
+                    drawList.AddText(glyphFont, fontSize, charPos, fillCol, slice);
                 }
 
                 float adv = runeAdvances[idx];
                 if (float.IsFinite(adv) && adv > 0f)
                     curX += adv + letterSpacing;
+                drawnIdx++;
                 idx++;
             }
             return;
@@ -1176,21 +1233,14 @@ public static class CustomPlateRenderer
         drawList.AddText(font, fontSize, pos + new Vector2(0f, offset), edgeCol, slice);
     }
 
-    private static unsafe bool CanRenderAllRunes(ImFontPtr font, string text)
+    private static unsafe bool HasGlyph(ImFontPtr font, Rune rune)
     {
-        if (font.IsNull || !font.IsLoaded())
+        if (font.IsNull || !font.IsLoaded() || !rune.IsBmp)
             return false;
 
         try
         {
-            foreach (var rune in text.EnumerateRunes())
-            {
-                if (!rune.IsBmp)
-                    return false;
-                if (font.FindGlyphNoFallback((ushort)rune.Value) == null)
-                    return false;
-            }
-            return true;
+            return font.FindGlyphNoFallback((ushort)rune.Value) != null;
         }
         catch
         {
