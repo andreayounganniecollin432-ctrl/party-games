@@ -62,17 +62,61 @@ dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="C:\Coral\
 
 ## 当前状态
 
-- 插件版本：见 `Plugin/NameplateSync.csproj`
+- **线上版本 1.0.2.8**（main 已发版，玩家可用）
+- **开发分支 `feat/d3d-layer`**：D3D11 额外渲染层 MVP，**未合并、未发版**
 - 同步服务器：Cloudflare Workers（`wss://nameplatesync.sepia-storm.workers.dev/ws`）
 - 自定义铭牌：仅本地玩家生效，不参与同步
 
+## 开发中：D3D11 渲染层（`feat/d3d-layer`）
+
+**为什么做**：ImGui 只有 alpha blend、不能跑 shader，做不出 OW 那种发光/流体/后处理。
+这一层 hook `IDXGISwapChain::Present`，在 ImGui 之后、真正 Present 之前插入自己的绘制。
+
+已实现（提交 `b83b6bf`，2184 行）：
+
+| 文件 | 职责 |
+|---|---|
+| `Plugin/Rendering/D3DRenderLayer.cs` | hook Present、每帧调度、失败熔断 |
+| `Plugin/Rendering/D3DContext.cs` | 封装 device/context/尺寸/设备健康检查 |
+| `Plugin/Rendering/RenderStateScope.cs` | RAII 状态保存恢复（要 Release 所有 Get 到的 COM） |
+| `Plugin/Rendering/ShaderLibrary.cs` | 运行时编译 HLSL，失败返回 null |
+| `Plugin/Rendering/IRenderPass.cs` | Pass 接口（Name/Enabled/Order/Initialize/Render） |
+| `Plugin/Rendering/RenderPassRegistry.cs` | 注册排序 + 单 pass 异常隔离 |
+| `Plugin/Rendering/Passes/TestTrianglePass.cs` | MVP：左上角画半透明三角 |
+
+**状态**：编译 0 warning 0 error，静态抽查通过（绘制在 `orig()` 之前、BackBuffer 不跨帧缓存、
+默认关闭时不 hook）。**还没实机验证。**
+
+**实机验收标准（四条全过才算成立）**：
+1. 勾选后左上角出现半透明三角
+2. 游戏画面、血条、所有 ImGui 窗口的颜色/透明度/位置**完全不变**
+3. 切分辨率、窗口↔全屏不卡死、不崩（ResizeBuffers 处理正确）
+4. 取消勾选后完全恢复（零侵入）
+
+**验收没过之前，不要把 `feat/d3d-layer` 合并到 main。**
+
+## 本地测试（开发期不走发版）
+
+```powershell
+cd C:\Coral\dalamud-party-games
+.\build-dev.ps1          # 编当前分支 → C:\Coral\output\NameplateSync-dev
+```
+
+产出 dll/json/deps 三个文件，整体拷到游戏机器 `%APPDATA%\XIVLauncher\devPlugins\NameplateSync\`，
+重启游戏加载带 dev 标记的插件。正式版和 dev 版可共存，测试时先禁用正式版。
+
+`-SkipBuild` 复用上次编译结果。
+
 ## 待办
 
-- **铭牌底板改 9-slice 拉伸**：现在是整图拉伸，名字很长时两端会轻微变形。
+- **D3D MVP 实机验收**（见上四条），通过后再做「三角 → 铭牌 HLSL」
+- **铭牌底板改 9-slice 拉伸**：现在是整图拉伸，名字很长时两端会轻微变形
 - **自定义铭牌的文字配色（暂停，等更先进的方案）**：
   目前 `CustomPlateRenderer.DrawStyledText` 是整个字串一个颜色，
   颜色来自 `ResolveStaticTextColor`（取色带第 1 格）+ 写死的 `shadowCol = 0xCC12061E`，
   **没有接 `EffectRenderer`**。所以开启自定义铭牌后，10 种字体特效和
   `FillMode` / `EdgeMode` 在铭牌里都不生效（普通名牌不受影响）。
   用户决定这块后期用更先进的方案重做，**暂时不要随手接上去**。
+- 顺带清理：`Plugin.cs` 里有 `RequestNamePlateRedraw` / `RequestNameplateRedraw` 两个大小写不同的重复方法
+
 
