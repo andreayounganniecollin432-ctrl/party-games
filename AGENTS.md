@@ -65,4 +65,14 @@ dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="C:\Coral\
 - 插件版本：见 `Plugin/NameplateSync.csproj`
 - 同步服务器：Cloudflare Workers（`wss://nameplatesync.sepia-storm.workers.dev/ws`）
 - 自定义铭牌：仅本地玩家生效，不参与同步
-- 待办：铭牌底板 9-slice 拉伸（现在是整图拉伸，名字很长时会轻微变形）
+
+## 待办
+
+- **铭牌底板改 9-slice 拉伸**：现在是整图拉伸，名字很长时两端会轻微变形。
+- **自定义铭牌的文字配色（暂停，等更先进的方案）**：
+  目前 `CustomPlateRenderer.DrawStyledText` 是整个字串一个颜色，
+  颜色来自 `ResolveStaticTextColor`（取色带第 1 格）+ 写死的 `shadowCol = 0xCC12061E`，
+  **没有接 `EffectRenderer`**。所以开启自定义铭牌后，10 种字体特效和
+  `FillMode` / `EdgeMode` 在铭牌里都不生效（普通名牌不受影响）。
+  用户决定这块后期用更先进的方案重做，**暂时不要随手接上去**。
+
