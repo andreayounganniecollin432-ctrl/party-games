@@ -34,6 +34,22 @@ jobs:
           Invoke-WebRequest -Uri "https://goatcorp.github.io/dalamud-distrib/latest.zip" -OutFile "dalamud.zip"
           Expand-Archive -Path "dalamud.zip" -DestinationPath "dalamud-libs" -Force
 
+      # 版本号有两个真相源：csproj 的 <Version> 和 Plugin/NameplateSync.json 的 AssemblyVersion。
+      # CI 环境里的 Dalamud SDK 只把源 json 复制进包、不会用 csproj 覆盖它，
+      # 所以必须先手工同步，否则会打出「新代码 + 旧版本号」的包，
+      # 后续 Sync 步骤又「以包内为准」写回清单，把错误固化。
+      - name: Sync source manifest version from csproj
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content "Plugin/NameplateSync.csproj"
+          $ver = $proj.Project.PropertyGroup.Version
+          if (-not $ver) { throw "csproj 里读不到 Version" }
+          $path = "Plugin/NameplateSync.json"
+          $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+          $text = [regex]::Replace($text, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$ver`"")
+          [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "source manifest synced to $ver"
+
       - name: Build Plugin
         shell: pwsh
         run: |
