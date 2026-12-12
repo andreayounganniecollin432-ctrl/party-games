@@ -111,6 +111,13 @@ dotnet build Plugin/NameplateSync.csproj -c Release -p:DalamudLibPath="C:\Coral\
 
 ## 本地测试（开发期不走发版）
 
+> **用户约定：开发期只做本地更新，不要主动推 main 发版。**
+>
+> 标准流程：改代码 → `build-dev.ps1` → 用户拷到游戏机器测 → 用户明确说「发」之后，
+> 才升版本号并推 main。**不要每改一次就 push main。**
+>
+> 例外：修复线上紧急问题（比如玩家完全用不了）可以先问一句再发。
+
 ```powershell
 cd C:\Coral\dalamud-party-games
 .\build-dev.ps1          # 编当前分支 → C:\Coral\output\NameplateSync-dev
