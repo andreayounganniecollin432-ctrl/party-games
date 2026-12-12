@@ -9,6 +9,8 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using NameplateSync.Effects;
 using NameplateSync.Models;
+using NameplateSync.Rendering;
+using NameplateSync.Rendering.Passes;
 using NameplateSync.Services;
 using NameplateSync.Windows;
 
@@ -33,7 +35,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly NameplateService nameplateService;
     private readonly ConfigWindow configWindow;
     private readonly IFontHandle? italicPlateFontHandle;
+    private readonly D3DRenderLayer d3dRenderLayer;
 
+    private bool lastD3DLayerEnabled;
     private long lastRedrawMs = -16;
 
     public Plugin(
@@ -90,6 +94,14 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         syncClient.Start();
+
+        d3dRenderLayer = new D3DRenderLayer(pluginInterface.UiBuilder, interopProvider, log);
+        d3dRenderLayer.Registry.Register(new TestTrianglePass(log));
+        lastD3DLayerEnabled = config.EnableD3DLayer;
+        if (config.EnableD3DLayer)
+        {
+            d3dRenderLayer.Start();
+        }
     }
 
     private void OnLogin()
@@ -113,6 +125,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw()
     {
+        SyncD3DLayerState();
         EffectClock.Sample();
         windowSystem.Draw();
         nameplateService.DrawStickersOverlay();
@@ -132,6 +145,25 @@ public sealed class Plugin : IDalamudPlugin
     public void SaveConfig()
     {
         pluginInterface.SavePluginConfig(config);
+        SyncD3DLayerState();
+    }
+
+    private void SyncD3DLayerState()
+    {
+        var desired = config.EnableD3DLayer;
+        if (desired == lastD3DLayerEnabled)
+            return;
+
+        lastD3DLayerEnabled = desired;
+        if (desired)
+        {
+            d3dRenderLayer.ResetFault();
+            d3dRenderLayer.Start();
+        }
+        else
+        {
+            d3dRenderLayer.Stop();
+        }
     }
 
     /// <summary>强制刷新一次名牌，让设置改动立即生效（否则静止时可能等到下次更新才看到）。</summary>
@@ -213,6 +245,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenMainUi -= OpenConfigUi;
         commandManager.RemoveHandler(CommandName);
 
+        d3dRenderLayer.Dispose();
         windowSystem.RemoveAllWindows();
         nameplateService.Dispose();
         syncClient.Dispose();
