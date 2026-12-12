@@ -20,7 +20,7 @@ namespace NameplateSync.Services;
 /// </summary>
 public sealed class PlateFontManager : IDisposable
 {
-    public const string DefaultFontId = "builtin-oswald-italic";
+    public const string DefaultFontId = "builtin-mplus-rounded";
     public const string SystemArialItalicId = "system-arial-italic";
     private const string SystemArialItalicPath = @"C:\Windows\Fonts\ariali.ttf";
     private const float AtlasFontSizePx = 26f;
@@ -61,7 +61,7 @@ public sealed class PlateFontManager : IDisposable
 
     private static readonly BuiltinFontSpec[] BuiltinFonts =
     [
-        new("builtin-oswald-italic", "艺术斜体 (Oswald)", "plate-oswald-italic.ttf", true, false),
+        new("builtin-lato-italic", "经典斜体 (Lato)", "plate-lato-italic.ttf", true, false),
         new("builtin-orbitron", "科幻霓虹 (Orbitron)", "plate-orbitron.ttf", false, false),
         new("builtin-rajdhani", "紧凑窄体 (Rajdhani)", "plate-rajdhani.ttf", false, false),
         new("builtin-baloo2", "软萌粗圆 (Baloo 2)", "plate-baloo2.ttf", false, false),
