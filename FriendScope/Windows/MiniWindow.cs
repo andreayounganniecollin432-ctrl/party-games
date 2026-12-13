@@ -191,6 +191,7 @@ public sealed class MiniWindow : Window
 
         ImGui.PushID(friend.ContentId.ToString());
         ImGui.TextColored(nameColor, Trim(friend.Name, 8));
+        var nameHovered = ImGui.IsItemHovered();
         ImGui.SameLine(140f);
 
         var worldText = changed && friend.PreviousWorldName is { } oldWorld
@@ -198,8 +199,9 @@ public sealed class MiniWindow : Window
             : Trim(friend.CurrentWorldName, 8);
 
         ImGui.TextColored(worldColor, string.IsNullOrEmpty(worldText) ? "未知" : worldText);
+        var worldHovered = ImGui.IsItemHovered();
 
-        if (ImGui.IsItemHovered())
+        if (nameHovered || worldHovered)
         {
             ImGui.BeginTooltip();
             ImGui.TextUnformatted(friend.Name);
