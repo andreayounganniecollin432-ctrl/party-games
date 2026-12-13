@@ -26,6 +26,7 @@ public sealed class MainWindow : Window
 
     private string noteBuffer = string.Empty;
     private bool focusNoteInput;
+    private ulong? noteEditingId;
 
     public MainWindow(Configuration config, FriendListService service, Action saveConfig, Action showMiniWindow)
         : base("好友雷达###FriendScopeMain")
@@ -48,6 +49,7 @@ public sealed class MainWindow : Window
     {
         DrawHeader();
         DrawToolbar();
+        DrawNoteEditorBar();
         ImGui.Separator();
         DrawWorldSummary();
         DrawTable();
@@ -343,6 +345,9 @@ public sealed class MainWindow : Window
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
                 ImGui.OpenPopup($"##friendscope-row-{friend.ContentId}");
 
+            if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+                RequestNoteEditor(friend);
+
             ImGui.BeginTooltip();
             ImGui.TextUnformatted(friend.Name + (string.IsNullOrEmpty(friend.FcTag) ? string.Empty : $" 《{friend.FcTag}》"));
             if (hasNote)
@@ -369,7 +374,6 @@ public sealed class MainWindow : Window
         }
 
         DrawRowContextMenu(friend);
-        DrawNotePopup(friend);
 
         // 当前服务器
         ImGui.TableNextColumn();
@@ -416,11 +420,7 @@ public sealed class MainWindow : Window
         var note = GetNote(friend.ContentId);
 
         if (ImGui.MenuItem("设置备注…"))
-        {
-            noteBuffer = note?.Note ?? string.Empty;
-            focusNoteInput = true;
-            ImGui.OpenPopup($"##friendscope-note-{friend.ContentId}");
-        }
+            RequestNoteEditor(friend);
 
         if (note is not null && ImGui.MenuItem("清除备注"))
         {
@@ -446,17 +446,32 @@ public sealed class MainWindow : Window
         ImGui.EndPopup();
     }
 
-    /// <summary>备注编辑弹窗。备注按 ContentId 存，好友改名不会丢。</summary>
-    private void DrawNotePopup(FriendSnapshot friend)
+    /// <summary>
+    /// 备注编辑器（直接画在主窗口里，不用弹窗）。
+    /// 之前用 ImGui 弹窗时，从右键菜单里开第二个弹窗会被当成子弹窗一起关掉，
+    /// 表现为「点了设置备注没反应」，所以改成这种必定可见的内联编辑条。
+    /// </summary>
+    private void DrawNoteEditorBar()
     {
-        if (!ImGui.BeginPopup($"##friendscope-note-{friend.ContentId}"))
+        if (noteEditingId is not { } contentId)
             return;
 
-        ImGui.TextColored(HeaderColor, "好友备注");
-        ImGui.TextDisabled($"{friend.Name} · ContentID {friend.ContentId}");
-        ImGui.Separator();
+        var friend = service.Friends.FirstOrDefault(f => f.ContentId == contentId);
+        if (friend is null)
+        {
+            noteEditingId = null;
+            return;
+        }
 
-        ImGui.SetNextItemWidth(260);
+        var note = GetNote(contentId);
+
+        ImGui.Separator();
+        ImGui.TextColored(HeaderColor, "备注");
+        ImGui.SameLine();
+        ImGui.TextDisabled($"给「{friend.Name}」起个名字：");
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(240f);
         if (focusNoteInput)
         {
             ImGui.SetKeyboardFocusHere();
@@ -465,32 +480,45 @@ public sealed class MainWindow : Window
 
         var submit = ImGui.InputText("##friendscope-note-input", ref noteBuffer, 48, ImGuiInputTextFlags.EnterReturnsTrue);
 
-        ImGui.TextDisabled("写个自己认得出的名字；好友改名后备注仍然在。");
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("备注只保存在本地配置里，不会发给好友，也不会被好友看到。");
-
+        ImGui.SameLine();
         if (ImGui.Button("保存") || submit)
         {
             SaveNote(friend);
-            ImGui.CloseCurrentPopup();
+            return;
         }
 
         ImGui.SameLine();
         if (ImGui.Button("取消"))
-            ImGui.CloseCurrentPopup();
+        {
+            noteEditingId = null;
+            return;
+        }
 
-        if (GetNote(friend.ContentId) is not null)
+        if (note is not null)
         {
             ImGui.SameLine();
             if (ImGui.Button("删除备注"))
             {
                 noteBuffer = string.Empty;
                 SaveNote(friend);
-                ImGui.CloseCurrentPopup();
+                return;
             }
         }
 
-        ImGui.EndPopup();
+        ImGui.SameLine();
+        ImGui.TextDisabled("备注只存在本地，不会发给好友（回车保存 / Esc 取消）");
+
+        if (ImGui.IsKeyPressed(ImGuiKey.Escape))
+        {
+            noteEditingId = null;
+        }
+    }
+
+    private void RequestNoteEditor(FriendSnapshot friend)
+    {
+        noteEditingId = friend.ContentId;
+        noteBuffer = GetNote(friend.ContentId)?.Note ?? string.Empty;
+        focusNoteInput = true;
     }
 
     private FriendNote? GetNote(ulong contentId)
@@ -516,6 +544,8 @@ public sealed class MainWindow : Window
             };
         }
 
+        noteEditingId = null;
+        focusNoteInput = false;
         saveConfig();
     }
 
