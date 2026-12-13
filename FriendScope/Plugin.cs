@@ -21,7 +21,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Configuration configuration;
     private readonly FriendListService friendList;
     private readonly MainWindow mainWindow;
-    private readonly MiniWindow miniWindow;
+    private readonly FloatingButton floatButton;
     private readonly WindowSystem windowSystem = new("FriendScope");
 
     private DateTime? initialRefreshAt;
@@ -53,10 +53,10 @@ public sealed class Plugin : IDalamudPlugin
 
         var resolver = new GameDataResolver(dataManager);
         friendList = new FriendListService(clientState, objectTable, chatGui, log, configuration, resolver, MarkDirty);
-        mainWindow = new MainWindow(configuration, friendList, SaveConfigNow, ShowMiniWindow);
-        miniWindow = new MiniWindow(configuration, friendList, SaveConfigNow, OpenMainWindow, () => friendList.RequestRefresh(true));
+        mainWindow = new MainWindow(configuration, friendList, SaveConfigNow, ShowFloatButton);
+        floatButton = new FloatingButton(configuration, SaveConfigNow, () => OpenMainWindow(), () => friendList.RequestRefresh(true));
         windowSystem.AddWindow(mainWindow);
-        windowSystem.AddWindow(miniWindow);
+        windowSystem.AddWindow(floatButton);
 
         commandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -98,7 +98,7 @@ public sealed class Plugin : IDalamudPlugin
             }
 
             UpdateWindowVisibility();
-            friendList.Tick(mainWindow.IsOpen || miniWindow.IsOpen);
+            friendList.Tick(mainWindow.IsOpen || floatButton.IsOpen);
 
             if (dirty && (now - lastSaveUtc).TotalSeconds >= 30)
                 SaveConfigNow();
@@ -110,14 +110,14 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     /// <summary>
-    /// 主窗口关掉 → 自动留下小悬浮窗；重新打开主窗口 → 收起悬浮窗。
-    /// 玩家自己关掉悬浮窗后不会立刻又弹出来，等下次打开主窗口再恢复。
+    /// 主窗口关掉 → 自动留下圆形按钮；重新打开主窗口 → 收起按钮。
+    /// 玩家自己隐藏按钮后不会立刻又冒出来，等下次打开主窗口再恢复。
     /// </summary>
     private void UpdateWindowVisibility()
     {
         if (!clientState.IsLoggedIn)
         {
-            miniWindow.IsOpen = false;
+            floatButton.IsOpen = false;
             wasMiniOpen = false;
             return;
         }
@@ -125,34 +125,34 @@ public sealed class Plugin : IDalamudPlugin
         if (mainWindow.IsOpen)
         {
             miniSuppressed = false;
-            if (miniWindow.IsOpen)
-                miniWindow.IsOpen = false;
+            if (floatButton.IsOpen)
+                floatButton.IsOpen = false;
         }
-        else if (configuration.ShowMiniWindow)
+        else if (configuration.ShowFloatButton)
         {
-            if (wasMiniOpen && !miniWindow.IsOpen)
+            if (wasMiniOpen && !floatButton.IsOpen)
                 miniSuppressed = true;
 
-            if (!miniSuppressed && !miniWindow.IsOpen)
+            if (!miniSuppressed && !floatButton.IsOpen)
             {
-                miniWindow.IsOpen = true;
+                floatButton.IsOpen = true;
                 friendList.OnWindowOpened();
             }
         }
-        else if (miniWindow.IsOpen)
+        else if (floatButton.IsOpen)
         {
-            miniWindow.IsOpen = false;
+            floatButton.IsOpen = false;
         }
 
-        wasMiniOpen = miniWindow.IsOpen;
+        wasMiniOpen = floatButton.IsOpen;
     }
 
     private void OnCommand(string command, string args)
     {
         var arg = args.Trim().ToLowerInvariant();
-        if (arg is "mini" or "float" or "悬浮窗")
+        if (arg is "mini" or "button" or "float" or "按钮" or "悬浮窗")
         {
-            ToggleMiniWindow();
+            ToggleFloatButton();
             return;
         }
 
@@ -168,31 +168,31 @@ public sealed class Plugin : IDalamudPlugin
 
         mainWindow.IsOpen = true;
         mainWindow.RequestFocus = true;
-        miniWindow.IsOpen = false;
+        floatButton.IsOpen = false;
         miniSuppressed = false;
         wasMiniOpen = false;
         friendList.OnWindowOpened();
     }
 
-    private void ShowMiniWindow()
+    private void ShowFloatButton()
     {
-        configuration.ShowMiniWindow = true;
+        configuration.ShowFloatButton = true;
         miniSuppressed = false;
-        miniWindow.IsOpen = true;
+        floatButton.IsOpen = true;
         mainWindow.IsOpen = false;
         MarkDirty();
     }
 
-    private void ToggleMiniWindow()
+    private void ToggleFloatButton()
     {
-        if (miniWindow.IsOpen)
+        if (floatButton.IsOpen)
         {
-            miniWindow.IsOpen = false;
+            floatButton.IsOpen = false;
             miniSuppressed = true;
         }
         else
         {
-            ShowMiniWindow();
+            ShowFloatButton();
         }
     }
 

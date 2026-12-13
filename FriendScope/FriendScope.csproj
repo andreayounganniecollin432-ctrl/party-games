@@ -2,10 +2,10 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <Authors>Coral</Authors>
-    <Version>0.3.1.0</Version>
+    <Version>0.4.0.0</Version>
     <AssemblyName>FriendScope</AssemblyName>
     <RootNamespace>FriendScope</RootNamespace>
-    <Description>好友雷达：自动刷新好友列表，实时显示好友当前所在服务器；支持给好友写备注（改名也认得出），关掉主窗口后保留可拖动的小悬浮窗，换服/改名时聊天栏提醒。</Description>
+    <Description>好友雷达：自动刷新好友列表，实时显示好友当前所在服务器；支持给好友写备注（改名也认得出），关掉界面后只留一个可拖动的圆形按钮，点它重新展开；换服/改名时聊天栏提醒。</Description>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
