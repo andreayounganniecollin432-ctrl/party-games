@@ -20,15 +20,17 @@ public sealed class MainWindow : Window
     private readonly Configuration config;
     private readonly FriendListService service;
     private readonly Action saveConfig;
+    private readonly Action showMiniWindow;
 
     private string search = string.Empty;
 
-    public MainWindow(Configuration config, FriendListService service, Action saveConfig)
+    public MainWindow(Configuration config, FriendListService service, Action saveConfig, Action showMiniWindow)
         : base("好友雷达###FriendScopeMain")
     {
         this.config = config;
         this.service = service;
         this.saveConfig = saveConfig;
+        this.showMiniWindow = showMiniWindow;
 
         Size = new Vector2(860, 560);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -172,6 +174,41 @@ public sealed class MainWindow : Window
         ImGui.SameLine();
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##search", "搜索名字 / 服务器 / 区域 / 部队", ref search, 64);
+
+        // 第三行：悬浮窗
+        var showMini = config.ShowMiniWindow;
+        if (ImGui.Checkbox("关闭主窗口后显示悬浮窗", ref showMini))
+        {
+            config.ShowMiniWindow = showMini;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var miniCrossOnly = config.MiniOnlyCrossWorld;
+        if (ImGui.Checkbox("悬浮窗只看跨服", ref miniCrossOnly))
+        {
+            config.MiniOnlyCrossWorld = miniCrossOnly;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(120);
+        var miniRows = config.MiniMaxRows;
+        if (ImGui.SliderInt("##minirows", ref miniRows, 3, 12, "显示 %d 行"))
+        {
+            config.MiniMaxRows = Math.Clamp(miniRows, 3, 12);
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("现在显示悬浮窗"))
+            showMiniWindow();
+    }
+
+    /// <summary>主窗口打开并定位到某个好友（悬浮窗双击时用）。</summary>
+    public void FocusFriend(string name)
+    {
+        search = name;
     }
 
     private void DrawWorldSummary()

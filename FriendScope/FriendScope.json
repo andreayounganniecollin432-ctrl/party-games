@@ -2,7 +2,7 @@
   "Author": "Coral",
   "Name": "好友雷达",
   "InternalName": "FriendScope",
-  "AssemblyVersion": "0.1.0.0",
+  "AssemblyVersion": "0.2.0.0",
   "Punchline": "自动刷新好友列表，一眼看清好友此刻在哪个服务器。",
   "Description": "独立窗口显示好友当前所在服务器、区域、职业与在线状态，按设定间隔自动刷新，不用再手动点刷新；好友换服时可在聊天栏收到提醒。",
   "ApplicableVersion": "any",

@@ -34,6 +34,20 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>登录后自动打开窗口。</summary>
     public bool OpenOnLogin { get; set; }
 
+    /// <summary>主窗口关掉后保留一个小悬浮窗。</summary>
+    public bool ShowMiniWindow { get; set; } = true;
+
+    /// <summary>悬浮窗只显示跨服好友。</summary>
+    public bool MiniOnlyCrossWorld { get; set; }
+
+    /// <summary>悬浮窗最多显示几行好友。</summary>
+    public int MiniMaxRows { get; set; } = 6;
+
+    /// <summary>悬浮窗上次的位置（&lt; 0 表示还没记录，使用默认位置）。</summary>
+    public float MiniWindowX { get; set; } = -1f;
+
+    public float MiniWindowY { get; set; } = -1f;
+
     /// <summary>每个好友最后已知的状态，用来在离线/未刷新时补全显示。</summary>
     public Dictionary<ulong, CachedFriend> LastKnown { get; set; } = new();
 }

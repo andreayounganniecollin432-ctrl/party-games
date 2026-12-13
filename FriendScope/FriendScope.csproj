@@ -2,7 +2,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <Authors>Coral</Authors>
-    <Version>0.1.0.0</Version>
+    <Version>0.2.0.0</Version>
     <AssemblyName>FriendScope</AssemblyName>
     <RootNamespace>FriendScope</RootNamespace>
     <Description>好友雷达：自动刷新好友列表，实时显示好友当前所在服务器，好友换服时聊天栏提醒。</Description>
