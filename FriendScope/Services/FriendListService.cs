@@ -304,7 +304,8 @@ public sealed class FriendListService
 
         LastRefreshUtc = now;
         lastReadUtc = now;
-        pendingReadUtc = null;
+        if (pendingReadUtc is { } pendingAt && now >= pendingAt)
+            pendingReadUtc = null;
         requestInFlight = false;
 
         // 好友数量上限 200，缓存比这个多说明是旧数据，顺手裁掉
