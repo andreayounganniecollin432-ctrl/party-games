@@ -36,5 +36,24 @@
     "DownloadLinkUpdate": "https://Andreayounganniecollin432-ctrl.github.io/party-games/NameplateSync.zip",
     "DownloadLinkTesting": "https://Andreayounganniecollin432-ctrl.github.io/party-games/NameplateSync.zip",
     "LastUpdate": 1797083564
+  },
+  {
+    "Author": "Coral",
+    "Name": "好友雷达",
+    "Punchline": "自动刷新好友列表，一眼看清好友此刻在哪个服务器。",
+    "Description": "独立窗口显示好友当前所在服务器、区域、职业与在线状态，按设定间隔自动刷新，不用再手动点刷新；好友换服时可在聊天栏收到提醒。",
+    "InternalName": "FriendScope",
+    "AssemblyVersion": "0.1.0.0",
+    "TestingAssemblyVersion": "0.1.0.0",
+    "RepoUrl": "https://github.com/Andreayounganniecollin432-ctrl/party-games",
+    "ApplicableVersion": "any",
+    "Tags": ["friends", "ui", "utility"],
+    "DalamudApiLevel": 15,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "DownloadLinkInstall": "https://Andreayounganniecollin432-ctrl.github.io/party-games/FriendScope.zip",
+    "DownloadLinkUpdate": "https://Andreayounganniecollin432-ctrl.github.io/party-games/FriendScope.zip",
+    "DownloadLinkTesting": "https://Andreayounganniecollin432-ctrl.github.io/party-games/FriendScope.zip",
+    "LastUpdate": 0
   }
 ]
