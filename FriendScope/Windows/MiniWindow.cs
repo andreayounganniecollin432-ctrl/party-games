@@ -190,7 +190,12 @@ public sealed class MiniWindow : Window
         var worldColor = changed ? ChangedColor : isCross ? OtherWorldColor : SameWorldColor;
 
         ImGui.PushID(friend.ContentId.ToString());
-        ImGui.TextColored(nameColor, Trim(friend.Name, 8));
+        var note = config.FriendNotes.TryGetValue(friend.ContentId, out var saved) && !string.IsNullOrEmpty(saved.Note)
+            ? saved.Note
+            : null;
+        var displayName = note ?? friend.Name;
+
+        ImGui.TextColored(nameColor, Trim(displayName, 8));
         var nameHovered = ImGui.IsItemHovered();
         ImGui.SameLine(140f);
 
@@ -205,6 +210,8 @@ public sealed class MiniWindow : Window
         {
             ImGui.BeginTooltip();
             ImGui.TextUnformatted(friend.Name);
+            if (note is not null)
+                ImGui.TextColored(HeaderColor, $"备注：{note}");
             ImGui.Separator();
             ImGui.TextDisabled($"当前服务器：{(string.IsNullOrEmpty(friend.CurrentWorldName) ? "未知" : friend.CurrentWorldName)}");
             ImGui.TextDisabled($"状态：{friend.StatusText}");

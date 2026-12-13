@@ -44,6 +44,9 @@ public sealed class FriendSnapshot
 
     public DateTime? WorldChangedUtc { get; init; }
 
+    /// <summary>本次刷新中检测到的「改名前的名字」。</summary>
+    public string? RenamedFrom { get; init; }
+
     /// <summary>当前服务器是否来自本地缓存（说明这次没拿到实时数据）。</summary>
     public bool WorldFromCache { get; init; }
 

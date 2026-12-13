@@ -203,6 +203,29 @@ public sealed class FriendListService
 
             var jobName = resolver.ResolveJob(data.Job);
 
+            // 同一个 ContentId 换了名字 = 好友改名。备注按 ContentId 存，所以备注不会丢。
+            string? renamedFrom = null;
+            if (cache is not null
+                && !string.IsNullOrEmpty(cache.Name)
+                && !string.Equals(cache.Name, name, StringComparison.Ordinal))
+            {
+                renamedFrom = cache.Name;
+
+                if (config.NotifyRename)
+                {
+                    var note = config.FriendNotes.TryGetValue(contentId, out var savedNote)
+                               && !string.IsNullOrEmpty(savedNote.Note)
+                        ? savedNote.Note
+                        : null;
+
+                    chatGui.Print(
+                        note is null
+                            ? $"好友「{cache.Name}」改名为「{name}」"
+                            : $"你备注为「{note}」的好友改名为「{name}」（原来叫「{cache.Name}」）",
+                        "好友雷达");
+                }
+            }
+
             ushort? previousWorldId = null;
             string? previousWorldName = null;
             DateTime? changedUtc = null;
@@ -227,7 +250,7 @@ public sealed class FriendListService
                 changeHighlights[contentId] = change;
 
                 if (config.NotifyWorldChange)
-                    chatGui.Print($"好友 {name} 从「{prev.CurrentWorldName}」换到了「{currentWorldName}」", "好友雷达");
+                    chatGui.Print($"好友 {DisplayName(contentId, name)} 从「{prev.CurrentWorldName}」换到了「{currentWorldName}」", "好友雷达");
             }
 
             // 换服高亮保留 3 分钟，这样「旧服 → 新服」和 NEW 标记不会只闪一秒。
@@ -248,7 +271,7 @@ public sealed class FriendListService
                 changeHighlights.Remove(contentId);
 
             if (previous.TryGetValue(contentId, out var prevOnline) && !prevOnline.Online && online && config.NotifyOnline)
-                chatGui.Print($"好友 {name} 上线了（{currentWorldName}）", "好友雷达");
+                chatGui.Print($"好友 {DisplayName(contentId, name)} 上线了（{currentWorldName}）", "好友雷达");
 
             var entry = new FriendSnapshot
             {
@@ -273,6 +296,7 @@ public sealed class FriendListService
                 WorldChangedUtc = changedUtc,
                 WorldFromCache = worldFromCache,
                 LastSeenUtc = cache?.LastSeenUtc,
+                RenamedFrom = renamedFrom,
             };
 
             list.Add(entry);
@@ -348,6 +372,12 @@ public sealed class FriendListService
         MyWorldId = player.CurrentWorld.RowId;
         MyWorldName = resolver.ResolveWorld((ushort)MyWorldId);
     }
+
+    /// <summary>有备注就优先用备注，聊天提醒里更好认。</summary>
+    private string DisplayName(ulong contentId, string fallback)
+        => config.FriendNotes.TryGetValue(contentId, out var note) && !string.IsNullOrEmpty(note.Note)
+            ? note.Note
+            : fallback;
 
     /// <summary>只要不是「纯离线位」就算在线。Offline 本身是 0，所以不能直接判断 == Online。</summary>
     private static bool IsOnline(ulong flags)

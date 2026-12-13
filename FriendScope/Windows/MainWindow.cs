@@ -24,6 +24,9 @@ public sealed class MainWindow : Window
 
     private string search = string.Empty;
 
+    private string noteBuffer = string.Empty;
+    private bool focusNoteInput;
+
     public MainWindow(Configuration config, FriendListService service, Action saveConfig, Action showMiniWindow)
         : base("好友雷达###FriendScopeMain")
     {
@@ -143,6 +146,14 @@ public sealed class MainWindow : Window
         if (ImGui.Checkbox("换服提醒", ref notify))
         {
             config.NotifyWorldChange = notify;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var notifyRename = config.NotifyRename;
+        if (ImGui.Checkbox("改名提醒", ref notifyRename))
+        {
+            config.NotifyRename = notifyRename;
             saveConfig();
         }
 
@@ -295,7 +306,25 @@ public sealed class MainWindow : Window
         // 名字 + 部队简称
         ImGui.TableNextColumn();
         var nameColor = friend.Online ? TextColor : OfflineColor;
-        ImGui.TextColored(nameColor, friend.Name);
+        var note = GetNote(friend.ContentId);
+        var noteText = note?.Note;
+        var hasNote = !string.IsNullOrEmpty(noteText);
+
+        ImGui.TextColored(nameColor, hasNote ? noteText! : friend.Name);
+
+        if (hasNote && !string.Equals(noteText, friend.Name, StringComparison.Ordinal))
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"（{friend.Name}）");
+        }
+
+        if (hasNote
+            && !string.IsNullOrEmpty(note!.NameWhenNoted)
+            && !string.Equals(note.NameWhenNoted, friend.Name, StringComparison.Ordinal))
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(ChangedColor, "改名");
+        }
 
         if (!string.IsNullOrEmpty(friend.FcTag))
         {
@@ -316,6 +345,13 @@ public sealed class MainWindow : Window
 
             ImGui.BeginTooltip();
             ImGui.TextUnformatted(friend.Name + (string.IsNullOrEmpty(friend.FcTag) ? string.Empty : $" 《{friend.FcTag}》"));
+            if (hasNote)
+                ImGui.TextColored(HeaderColor, $"你的备注：{noteText}");
+            if (hasNote && !string.IsNullOrEmpty(note!.NameWhenNoted)
+                && !string.Equals(note.NameWhenNoted, friend.Name, StringComparison.Ordinal))
+                ImGui.TextDisabled($"备注时的名字：{note.NameWhenNoted}");
+            if (friend.RenamedFrom is { } oldName)
+                ImGui.TextDisabled($"刚改名为「{friend.Name}」（原来叫「{oldName}」）");
             ImGui.Separator();
             ImGui.TextDisabled($"家庭服务器：{(string.IsNullOrEmpty(friend.HomeWorldName) ? "未知" : friend.HomeWorldName)}");
             ImGui.TextDisabled($"当前服务器：{(string.IsNullOrEmpty(friend.CurrentWorldName) ? "未知" : friend.CurrentWorldName)}");
@@ -333,6 +369,7 @@ public sealed class MainWindow : Window
         }
 
         DrawRowContextMenu(friend);
+        DrawNotePopup(friend);
 
         // 当前服务器
         ImGui.TableNextColumn();
@@ -376,6 +413,23 @@ public sealed class MainWindow : Window
         if (!ImGui.BeginPopup($"##friendscope-row-{friend.ContentId}"))
             return;
 
+        var note = GetNote(friend.ContentId);
+
+        if (ImGui.MenuItem("设置备注…"))
+        {
+            noteBuffer = note?.Note ?? string.Empty;
+            focusNoteInput = true;
+            ImGui.OpenPopup($"##friendscope-note-{friend.ContentId}");
+        }
+
+        if (note is not null && ImGui.MenuItem("清除备注"))
+        {
+            config.FriendNotes.Remove(friend.ContentId);
+            saveConfig();
+        }
+
+        ImGui.Separator();
+
         if (ImGui.MenuItem("复制角色名"))
             ImGui.SetClipboardText(friend.Name);
 
@@ -390,6 +444,79 @@ public sealed class MainWindow : Window
             ImGui.SetClipboardText($"/invite {friend.Name}@{worldName}");
 
         ImGui.EndPopup();
+    }
+
+    /// <summary>备注编辑弹窗。备注按 ContentId 存，好友改名不会丢。</summary>
+    private void DrawNotePopup(FriendSnapshot friend)
+    {
+        if (!ImGui.BeginPopup($"##friendscope-note-{friend.ContentId}"))
+            return;
+
+        ImGui.TextColored(HeaderColor, "好友备注");
+        ImGui.TextDisabled($"{friend.Name} · ContentID {friend.ContentId}");
+        ImGui.Separator();
+
+        ImGui.SetNextItemWidth(260);
+        if (focusNoteInput)
+        {
+            ImGui.SetKeyboardFocusHere();
+            focusNoteInput = false;
+        }
+
+        var submit = ImGui.InputText("##friendscope-note-input", ref noteBuffer, 48, ImGuiInputTextFlags.EnterReturnsTrue);
+
+        ImGui.TextDisabled("写个自己认得出的名字；好友改名后备注仍然在。");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("备注只保存在本地配置里，不会发给好友，也不会被好友看到。");
+
+        if (ImGui.Button("保存") || submit)
+        {
+            SaveNote(friend);
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("取消"))
+            ImGui.CloseCurrentPopup();
+
+        if (GetNote(friend.ContentId) is not null)
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("删除备注"))
+            {
+                noteBuffer = string.Empty;
+                SaveNote(friend);
+                ImGui.CloseCurrentPopup();
+            }
+        }
+
+        ImGui.EndPopup();
+    }
+
+    private FriendNote? GetNote(ulong contentId)
+        => config.FriendNotes.TryGetValue(contentId, out var note) ? note : null;
+
+    private string DisplayName(FriendSnapshot friend)
+        => GetNote(friend.ContentId)?.Note is { Length: > 0 } note ? note : friend.Name;
+
+    private void SaveNote(FriendSnapshot friend)
+    {
+        var text = noteBuffer.Trim();
+        if (text.Length == 0)
+        {
+            config.FriendNotes.Remove(friend.ContentId);
+        }
+        else
+        {
+            config.FriendNotes[friend.ContentId] = new FriendNote
+            {
+                Note = text,
+                NameWhenNoted = friend.Name,
+                NotedAtUtc = DateTime.UtcNow,
+            };
+        }
+
+        saveConfig();
     }
 
     private void DrawFooter()
@@ -432,7 +559,9 @@ public sealed class MainWindow : Window
             return true;
 
         var keyword = search.Trim();
+        var note = GetNote(friend.ContentId)?.Note;
         return friend.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || (note is not null && note.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                || friend.CurrentWorldName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
                || friend.HomeWorldName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
                || friend.ZoneName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
@@ -448,12 +577,12 @@ public sealed class MainWindow : Window
                 list.Sort((a, b) =>
                 {
                     var byOnline = b.Online.CompareTo(a.Online);
-                    return byOnline != 0 ? byOnline : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                    return byOnline != 0 ? byOnline : string.Compare(DisplayName(a), DisplayName(b), StringComparison.Ordinal);
                 });
                 break;
 
             case 2:
-                list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.Ordinal));
+                list.Sort((a, b) => string.Compare(DisplayName(a), DisplayName(b), StringComparison.Ordinal));
                 break;
 
             case 3:
@@ -462,7 +591,7 @@ public sealed class MainWindow : Window
                     var aTime = a.WorldChangedUtc ?? DateTime.MinValue;
                     var bTime = b.WorldChangedUtc ?? DateTime.MinValue;
                     var byTime = bTime.CompareTo(aTime);
-                    return byTime != 0 ? byTime : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                    return byTime != 0 ? byTime : string.Compare(DisplayName(a), DisplayName(b), StringComparison.Ordinal);
                 });
                 break;
 
@@ -474,7 +603,7 @@ public sealed class MainWindow : Window
                         return byOnline;
 
                     var byWorld = string.Compare(a.CurrentWorldName, b.CurrentWorldName, StringComparison.Ordinal);
-                    return byWorld != 0 ? byWorld : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                    return byWorld != 0 ? byWorld : string.Compare(DisplayName(a), DisplayName(b), StringComparison.Ordinal);
                 });
                 break;
         }

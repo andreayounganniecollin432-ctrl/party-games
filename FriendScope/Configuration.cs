@@ -22,6 +22,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>好友上线时在聊天栏提醒。</summary>
     public bool NotifyOnline { get; set; }
 
+    /// <summary>好友改名时在聊天栏提醒。</summary>
+    public bool NotifyRename { get; set; } = true;
+
     /// <summary>列表里是否显示离线好友。</summary>
     public bool ShowOffline { get; set; } = true;
 
@@ -50,6 +53,21 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>每个好友最后已知的状态，用来在离线/未刷新时补全显示。</summary>
     public Dictionary<ulong, CachedFriend> LastKnown { get; set; } = new();
+
+    /// <summary>自己给好友起的备注，按 ContentId 保存，好友改名也不会丢。</summary>
+    public Dictionary<ulong, FriendNote> FriendNotes { get; set; } = new();
+}
+
+/// <summary>一条好友备注。</summary>
+public sealed class FriendNote
+{
+    /// <summary>自己写的备注名。</summary>
+    public string Note { get; set; } = string.Empty;
+
+    /// <summary>写备注时好友的角色名，用来判断之后有没有改过名。</summary>
+    public string NameWhenNoted { get; set; } = string.Empty;
+
+    public DateTime NotedAtUtc { get; set; }
 }
 
 /// <summary>一个好友的最后已知快照。</summary>
