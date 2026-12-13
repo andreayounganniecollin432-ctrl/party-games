@@ -224,9 +224,13 @@ public sealed class MainWindow : Window
 
         if (visible.Count == 0)
         {
-            ImGui.TextDisabled(service.HasRefreshed
-                ? "没有符合条件的好友。"
-                : "正在等待游戏返回好友列表…如果一直是空的，请先在游戏里按 O 打开一次好友列表，再回到这里。");
+            if (!service.HasRefreshed)
+                ImGui.TextDisabled("正在等待游戏返回好友列表…");
+            else if (service.LastEntryCount == 0)
+                ImGui.TextDisabled("游戏还没返回任何好友数据。如果好友列表明明是空的、或者一直不出现，请先在游戏里按 O 打开一次好友列表，再回到这里。");
+            else
+                ImGui.TextDisabled("没有符合条件的好友。");
+
             return;
         }
 

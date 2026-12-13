@@ -58,6 +58,9 @@ public sealed class FriendListService
 
     public bool HasRefreshed => LastRefreshUtc != default;
 
+    /// <summary>最近一次读取时游戏内存里报告的好友条目数（可能是 0，表示还没加载到数据）。</summary>
+    public uint LastEntryCount { get; private set; }
+
     public bool RequestInFlight => requestInFlight;
 
     public uint MyWorldId { get; private set; }
@@ -165,6 +168,7 @@ public sealed class FriendListService
         var span = proxy->CharDataSpan;
         var list = new List<FriendSnapshot>((int)Math.Min(count, (uint)MaxEntries));
         var cacheChanged = false;
+        LastEntryCount = count;
 
         foreach (ref readonly var data in span)
         {
@@ -328,6 +332,7 @@ public sealed class FriendListService
         requestInFlight = false;
         pendingReadUtc = null;
         LastRefreshUtc = default;
+        LastEntryCount = 0;
     }
 
     private void UpdateMyWorld()
