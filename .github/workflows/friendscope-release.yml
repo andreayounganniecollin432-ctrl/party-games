@@ -1,0 +1,148 @@
+name: Build and Release FriendScope
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'FriendScope/**'
+      - '.github/workflows/friendscope-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud Libraries
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://goatcorp.github.io/dalamud-distrib/latest.zip" -OutFile "dalamud.zip"
+          Expand-Archive -Path "dalamud.zip" -DestinationPath "dalamud-libs" -Force
+
+      # The version lives in the csproj; keep the source manifest in sync before building.
+      - name: Sync source manifest version from csproj
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content "FriendScope/FriendScope.csproj"
+          $ver = $proj.Project.PropertyGroup.Version
+          if (-not $ver) { throw "Version missing from FriendScope.csproj" }
+          $path = "FriendScope/FriendScope.json"
+          $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+          $text = [regex]::Replace($text, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$ver`"")
+          [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "source manifest synced to $ver"
+
+      - name: Build Plugin
+        shell: pwsh
+        run: |
+          $libPath = ((Resolve-Path "dalamud-libs").Path.TrimEnd('\', '/') + '/')
+          dotnet build FriendScope/FriendScope.csproj -c Release -p:DalamudLibPath="$libPath"
+
+      - name: Package FriendScope.zip
+        shell: pwsh
+        run: |
+          $builtZip = "FriendScope/bin/Release/FriendScope/latest.zip"
+          if (Test-Path $builtZip) {
+            Copy-Item $builtZip "FriendScope.zip" -Force
+          } else {
+            $out = "FriendScope/bin/Release"
+            $items = @('FriendScope.dll', 'FriendScope.json', 'FriendScope.deps.json') |
+              ForEach-Object { Join-Path $out $_ } |
+              Where-Object { Test-Path $_ }
+            if ($items.Count -lt 3) { throw "Build output incomplete (dll/json/deps.json)" }
+            Compress-Archive -Path $items -DestinationPath "FriendScope.zip" -Force
+          }
+          if (-not (Test-Path "FriendScope.zip")) { throw "FriendScope.zip was not produced" }
+          Write-Host ("packaged: {0:N0} bytes" -f (Get-Item "FriendScope.zip").Length)
+
+      # Read the version from the package itself so docs/pluginmaster.json can never
+      # claim a newer version than the zip actually being served.
+      - name: Sync manifest versions from the built package
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $zipPath = (Resolve-Path "FriendScope.zip").Path
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entry = $archive.Entries | Where-Object { $_.FullName -match '(^|/)FriendScope\.json$' } | Select-Object -First 1
+            if (-not $entry) { throw "FriendScope.json not found inside zip" }
+            $reader = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+            try { $inner = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+          } finally {
+            $archive.Dispose()
+          }
+
+          $ver = $inner.AssemblyVersion
+          if (-not $ver) { throw "Package manifest has no AssemblyVersion" }
+          Write-Host "package version = $ver"
+
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+
+          function Set-VersionInFile($path, $internalName, $version) {
+            $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+            if ($internalName) {
+              $pattern = '(?s)\{[^{}]*"InternalName"\s*:\s*"' + [regex]::Escape($internalName) + '"[^{}]*\}'
+              $m = [regex]::Match($text, $pattern)
+              if (-not $m.Success) { throw "$path has no entry for InternalName=$internalName" }
+              $seg = [regex]::Replace($m.Value, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$version`"")
+              $seg = [regex]::Replace($seg, '"TestingAssemblyVersion":\s*"[^"]*"', "`"TestingAssemblyVersion`": `"$version`"")
+              $seg = [regex]::Replace($seg, '"LastUpdate":\s*\d+', '"LastUpdate": ' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+              $text = $text.Substring(0, $m.Index) + $seg + $text.Substring($m.Index + $m.Length)
+            } else {
+              $text = [regex]::Replace($text, '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$version`"")
+            }
+            [System.IO.File]::WriteAllText($path, $text, $utf8)
+          }
+
+          Set-VersionInFile "FriendScope/FriendScope.json" $null $ver
+          Set-VersionInFile "docs/pluginmaster.json" "FriendScope" $ver
+
+          $master = [System.IO.File]::ReadAllText("docs/pluginmaster.json", [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+          $declared = ($master | Where-Object { $_.InternalName -eq 'FriendScope' }).AssemblyVersion
+          if ($declared -ne $ver) { throw "sync failed: pluginmaster=$declared / package=$ver" }
+          Write-Host "pluginmaster synced to $declared"
+          "FRIENDSCOPE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish to docs (GitHub Pages) and push
+        shell: pwsh
+        run: |
+          Copy-Item "FriendScope.zip" "docs/FriendScope.zip" -Force
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/FriendScope.zip docs/pluginmaster.json FriendScope/FriendScope.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore: publish FriendScope $env:FRIENDSCOPE_VERSION artifacts"
+            for ($i = 1; $i -le 5; $i++) {
+              git pull --rebase origin main
+              git push origin HEAD:main
+              if ($LASTEXITCODE -eq 0) { break }
+              Start-Sleep -Seconds 5
+            }
+          } else {
+            Write-Host "docs already up to date, nothing to commit"
+          }
+
+      - name: Publish Release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: friendscope-latest
+          name: FriendScope Latest
+          files: FriendScope.zip
+          make_latest: false

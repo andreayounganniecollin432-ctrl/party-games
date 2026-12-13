@@ -1,0 +1,454 @@
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Windowing;
+using FriendScope.Models;
+using FriendScope.Services;
+
+namespace FriendScope.Windows;
+
+/// <summary>好友雷达主窗口：好友当前服务器一览。</summary>
+public sealed class MainWindow : Window
+{
+    private static readonly Vector4 HeaderColor = new(1.00f, 0.84f, 0.42f, 1.00f);
+    private static readonly Vector4 TextColor = new(0.92f, 0.92f, 0.92f, 1.00f);
+    private static readonly Vector4 DimColor = new(0.60f, 0.60f, 0.62f, 1.00f);
+    private static readonly Vector4 SameWorldColor = new(0.44f, 0.92f, 0.58f, 1.00f);
+    private static readonly Vector4 OtherWorldColor = new(1.00f, 0.72f, 0.35f, 1.00f);
+    private static readonly Vector4 ChangedColor = new(1.00f, 0.46f, 0.74f, 1.00f);
+    private static readonly Vector4 OfflineColor = new(0.55f, 0.55f, 0.58f, 1.00f);
+
+    private readonly Configuration config;
+    private readonly FriendListService service;
+    private readonly Action saveConfig;
+
+    private string search = string.Empty;
+
+    public MainWindow(Configuration config, FriendListService service, Action saveConfig)
+        : base("好友雷达###FriendScopeMain")
+    {
+        this.config = config;
+        this.service = service;
+        this.saveConfig = saveConfig;
+
+        Size = new Vector2(860, 560);
+        SizeCondition = ImGuiCond.FirstUseEver;
+        SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new Vector2(680, 420),
+            MaximumSize = new Vector2(1600, 1200),
+        };
+    }
+
+    public override void Draw()
+    {
+        DrawHeader();
+        DrawToolbar();
+        ImGui.Separator();
+        DrawWorldSummary();
+        DrawTable();
+        DrawFooter();
+    }
+
+    private void DrawHeader()
+    {
+        var friends = service.Friends;
+        var online = friends.Count(f => f.Online);
+        var crossWorld = friends.Count(f => f.Online && f.CurrentWorldId != 0 && f.CurrentWorldId != service.MyWorldId);
+        var sameWorld = friends.Count(f => f.Online && f.CurrentWorldId != 0 && f.CurrentWorldId == service.MyWorldId);
+
+        ImGui.TextColored(HeaderColor, "好友雷达");
+        ImGui.SameLine();
+        ImGui.TextDisabled(
+            $"好友 {friends.Count} · 在线 {online} · 同服 {sameWorld} · 跨服 {crossWorld}");
+
+        ImGui.SameLine();
+        if (string.IsNullOrEmpty(service.MyWorldName))
+            ImGui.TextDisabled("你在【未知】");
+        else
+            ImGui.TextDisabled($"你在【{service.MyWorldName}】");
+
+        ImGui.SameLine();
+        if (ImGui.Button(service.RequestInFlight ? "刷新中…" : "立即刷新", new Vector2(96, 0)))
+        {
+            service.RequestRefresh(true);
+            service.ReadNow();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button($"变动 {service.RecentChanges.Count}", new Vector2(80, 0)))
+            ImGui.OpenPopup("##friendscope-changes");
+
+        DrawChangesPopup();
+    }
+
+    private void DrawChangesPopup()
+    {
+        if (!ImGui.BeginPopup("##friendscope-changes"))
+            return;
+
+        ImGui.TextColored(HeaderColor, "最近的换服记录（本次登录起）");
+        ImGui.Separator();
+        if (service.RecentChanges.Count == 0)
+        {
+            ImGui.TextDisabled("还没有好友换服。");
+        }
+        else
+        {
+            var now = DateTime.UtcNow;
+            foreach (var change in service.RecentChanges)
+            {
+                var ago = FormatAgo(now - change.AtUtc);
+                ImGui.TextUnformatted($"{ago}  {change.Name}");
+                ImGui.SameLine();
+                ImGui.TextDisabled($"{change.FromWorld} → {change.ToWorld}");
+            }
+        }
+
+        ImGui.EndPopup();
+    }
+
+    private void DrawToolbar()
+    {
+        var autoRefresh = config.AutoRefresh;
+        if (ImGui.Checkbox("自动刷新", ref autoRefresh))
+        {
+            config.AutoRefresh = autoRefresh;
+            saveConfig();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("窗口打开时按间隔自动向服务器请求好友列表，效果等于替你点游戏里的刷新按钮。");
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(150);
+        var interval = config.RefreshIntervalSeconds;
+        if (ImGui.SliderInt("##interval", ref interval, 20, 300, "每 %d 秒"))
+        {
+            config.RefreshIntervalSeconds = Math.Clamp(interval, 20, 300);
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var whenClosed = config.RefreshWhenClosed;
+        if (ImGui.Checkbox("关窗口也刷新", ref whenClosed))
+        {
+            config.RefreshWhenClosed = whenClosed;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var notify = config.NotifyWorldChange;
+        if (ImGui.Checkbox("换服提醒", ref notify))
+        {
+            config.NotifyWorldChange = notify;
+            saveConfig();
+        }
+
+        // 第二行：筛选与搜索
+        var onlyOnline = config.OnlyOnline;
+        if (ImGui.Checkbox("只看在线", ref onlyOnline))
+        {
+            config.OnlyOnline = onlyOnline;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var showOffline = config.ShowOffline;
+        if (ImGui.Checkbox("显示离线", ref showOffline))
+        {
+            config.ShowOffline = showOffline;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var sortMode = config.SortMode;
+        ImGui.SetNextItemWidth(130);
+        if (ImGui.Combo("##sort", ref sortMode, new[] { "按服务器", "按在线", "按名字", "按最近变动" }, 4))
+        {
+            config.SortMode = Math.Clamp(sortMode, 0, 3);
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##search", "搜索名字 / 服务器 / 区域 / 部队", ref search, 64);
+    }
+
+    private void DrawWorldSummary()
+    {
+        var groups = service.Friends
+            .Where(f => f.Online && f.CurrentWorldId != 0)
+            .GroupBy(f => f.CurrentWorldName)
+            .Where(g => !string.IsNullOrEmpty(g.Key))
+            .OrderByDescending(g => g.Count())
+            .ThenBy(g => g.Key, StringComparer.Ordinal)
+            .Take(10)
+            .ToArray();
+
+        if (groups.Length == 0)
+            return;
+
+        ImGui.TextDisabled("在线好友分布：");
+        ImGui.SameLine();
+        for (var i = 0; i < groups.Length; i++)
+        {
+            if (i > 0)
+                ImGui.SameLine();
+
+            var isMyWorld = groups[i].Key == service.MyWorldName;
+            ImGui.TextColored(isMyWorld ? SameWorldColor : OtherWorldColor, $"{groups[i].Key} ×{groups[i].Count()}");
+        }
+    }
+
+    private void DrawTable()
+    {
+        var now = DateTime.UtcNow;
+        var visible = service.Friends
+            .Where(MatchesSearch)
+            .Where(f => !config.OnlyOnline || f.Online)
+            .Where(f => config.ShowOffline || f.Online)
+            .ToList();
+
+        SortFriends(visible);
+
+        const ImGuiTableFlags tableFlags =
+            ImGuiTableFlags.RowBg
+            | ImGuiTableFlags.BordersInnerV
+            | ImGuiTableFlags.BordersOuter
+            | ImGuiTableFlags.ScrollY
+            | ImGuiTableFlags.SizingStretchProp
+            | ImGuiTableFlags.PadOuterX;
+
+        var footerHeight = ImGui.GetTextLineHeightWithSpacing() * 2.0f + 12f;
+        var tableHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y - footerHeight);
+
+        if (visible.Count == 0)
+        {
+            ImGui.TextDisabled(service.HasRefreshed
+                ? "没有符合条件的好友。"
+                : "正在等待游戏返回好友列表…如果一直是空的，请先在游戏里按 O 打开一次好友列表，再回到这里。");
+            return;
+        }
+
+        if (!ImGui.BeginTable("##friendscope-table", 5, tableFlags, new Vector2(0, tableHeight)))
+            return;
+
+        ImGui.TableSetupScrollFreeze(0, 1);
+        ImGui.TableSetupColumn("好友", ImGuiTableColumnFlags.WidthStretch, 2.4f);
+        ImGui.TableSetupColumn("当前服务器", ImGuiTableColumnFlags.WidthStretch, 1.8f);
+        ImGui.TableSetupColumn("状态", ImGuiTableColumnFlags.WidthFixed, 86f);
+        ImGui.TableSetupColumn("区域", ImGuiTableColumnFlags.WidthStretch, 1.7f);
+        ImGui.TableSetupColumn("职业", ImGuiTableColumnFlags.WidthFixed, 56f);
+        ImGui.TableHeadersRow();
+
+        foreach (var friend in visible)
+            DrawRow(friend, now);
+
+        ImGui.EndTable();
+    }
+
+    private void DrawRow(FriendSnapshot friend, DateTime nowUtc)
+    {
+        ImGui.TableNextRow();
+
+        // 名字 + 部队简称
+        ImGui.TableNextColumn();
+        var nameColor = friend.Online ? TextColor : OfflineColor;
+        ImGui.TextColored(nameColor, friend.Name);
+
+        if (!string.IsNullOrEmpty(friend.FcTag))
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"《{friend.FcTag}》");
+        }
+
+        if (friend.RecentlyChanged(nowUtc))
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(ChangedColor, "NEW");
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+                ImGui.OpenPopup($"##friendscope-row-{friend.ContentId}");
+
+            ImGui.BeginTooltip();
+            ImGui.TextUnformatted(friend.Name + (string.IsNullOrEmpty(friend.FcTag) ? string.Empty : $" 《{friend.FcTag}》"));
+            ImGui.Separator();
+            ImGui.TextDisabled($"家庭服务器：{(string.IsNullOrEmpty(friend.HomeWorldName) ? "未知" : friend.HomeWorldName)}");
+            ImGui.TextDisabled($"当前服务器：{(string.IsNullOrEmpty(friend.CurrentWorldName) ? "未知" : friend.CurrentWorldName)}");
+            if (!string.IsNullOrEmpty(friend.ZoneName))
+                ImGui.TextDisabled($"所在区域：{friend.ZoneName}");
+            if (!string.IsNullOrEmpty(friend.JobName))
+                ImGui.TextDisabled($"当前职业：{friend.JobName}");
+            ImGui.TextDisabled($"状态：{friend.StatusText}");
+            if (friend.WorldFromCache)
+                ImGui.TextDisabled("（这次没拿到实时数据，显示的是上次已知服务器）");
+            if (friend.IsOtherServer)
+                ImGui.TextDisabled("（游戏标记为在其它服务器）");
+            ImGui.TextDisabled($"ContentID：{friend.ContentId}");
+            ImGui.EndTooltip();
+        }
+
+        DrawRowContextMenu(friend);
+
+        // 当前服务器
+        ImGui.TableNextColumn();
+        string serverText;
+        Vector4 serverColor;
+        if (friend.RecentlyChanged(nowUtc) && friend.PreviousWorldName is { } oldWorld)
+        {
+            serverText = $"{oldWorld} → {friend.CurrentWorldName}";
+            serverColor = ChangedColor;
+        }
+        else if (string.IsNullOrEmpty(friend.CurrentWorldName))
+        {
+            serverText = "未知";
+            serverColor = OfflineColor;
+        }
+        else
+        {
+            serverText = friend.CurrentWorldName;
+            serverColor = !friend.Online
+                ? OfflineColor
+                : friend.CurrentWorldId == service.MyWorldId ? SameWorldColor : OtherWorldColor;
+        }
+
+        ImGui.TextColored(serverColor, serverText);
+
+        // 状态
+        ImGui.TableNextColumn();
+        ImGui.TextColored(friend.Online ? SameWorldColor : OfflineColor, friend.StatusText);
+
+        // 区域
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(string.IsNullOrEmpty(friend.ZoneName) ? "—" : friend.ZoneName);
+
+        // 职业
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled(string.IsNullOrEmpty(friend.JobName) ? "—" : friend.JobName);
+    }
+
+    private void DrawRowContextMenu(FriendSnapshot friend)
+    {
+        if (!ImGui.BeginPopup($"##friendscope-row-{friend.ContentId}"))
+            return;
+
+        if (ImGui.MenuItem("复制角色名"))
+            ImGui.SetClipboardText(friend.Name);
+
+        var worldName = !string.IsNullOrEmpty(friend.CurrentWorldName) ? friend.CurrentWorldName : friend.HomeWorldName;
+        if (!string.IsNullOrEmpty(worldName) && ImGui.MenuItem($"复制 {friend.Name}@{worldName}"))
+            ImGui.SetClipboardText($"{friend.Name}@{worldName}");
+
+        if (!string.IsNullOrEmpty(worldName) && ImGui.MenuItem("复制 /tell 命令"))
+            ImGui.SetClipboardText($"/tell {friend.Name}@{worldName}");
+
+        if (!string.IsNullOrEmpty(worldName) && ImGui.MenuItem("复制 /invite 命令"))
+            ImGui.SetClipboardText($"/invite {friend.Name}@{worldName}");
+
+        ImGui.EndPopup();
+    }
+
+    private void DrawFooter()
+    {
+        ImGui.Separator();
+        if (!service.HasRefreshed)
+        {
+            ImGui.TextDisabled(service.IsLoggedIn ? "等待首次刷新…" : "未登录。");
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        var ageSeconds = Math.Max(0, (int)(now - service.LastRefreshUtc).TotalSeconds);
+        var text = $"上次刷新 {service.LastRefreshUtc.ToLocalTime():HH:mm:ss}（{FormatAgo(TimeSpan.FromSeconds(ageSeconds))}）";
+
+        if (config.AutoRefresh)
+        {
+            var interval = Math.Clamp(config.RefreshIntervalSeconds, 20, 600);
+            var lastRequestAge = service.LastRequestUtc == default
+                ? interval
+                : (int)(now - service.LastRequestUtc).TotalSeconds;
+            var next = Math.Max(0, interval - lastRequestAge);
+            text += $" · 约 {next} 秒后再刷新";
+        }
+        else
+        {
+            text += " · 自动刷新已关闭";
+        }
+
+        ImGui.TextDisabled(text);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("游戏服务器对好友列表刷新有频率限制，间隔不要设得太小（建议 30~60 秒）。");
+
+        ImGui.TextDisabled("游戏原生好友列表要手动点刷新才会更新服务器；本插件会替你在后台请求，并在好友换服时提醒。");
+    }
+
+    private bool MatchesSearch(FriendSnapshot friend)
+    {
+        if (string.IsNullOrWhiteSpace(search))
+            return true;
+
+        var keyword = search.Trim();
+        return friend.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || friend.CurrentWorldName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || friend.HomeWorldName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || friend.ZoneName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || friend.FcTag.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+               || friend.JobName.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SortFriends(List<FriendSnapshot> list)
+    {
+        switch (config.SortMode)
+        {
+            case 1:
+                list.Sort((a, b) =>
+                {
+                    var byOnline = b.Online.CompareTo(a.Online);
+                    return byOnline != 0 ? byOnline : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                });
+                break;
+
+            case 2:
+                list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.Ordinal));
+                break;
+
+            case 3:
+                list.Sort((a, b) =>
+                {
+                    var aTime = a.WorldChangedUtc ?? DateTime.MinValue;
+                    var bTime = b.WorldChangedUtc ?? DateTime.MinValue;
+                    var byTime = bTime.CompareTo(aTime);
+                    return byTime != 0 ? byTime : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                });
+                break;
+
+            default:
+                list.Sort((a, b) =>
+                {
+                    var byOnline = b.Online.CompareTo(a.Online);
+                    if (byOnline != 0)
+                        return byOnline;
+
+                    var byWorld = string.Compare(a.CurrentWorldName, b.CurrentWorldName, StringComparison.Ordinal);
+                    return byWorld != 0 ? byWorld : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                });
+                break;
+        }
+    }
+
+    private static string FormatAgo(TimeSpan span)
+    {
+        if (span.TotalSeconds < 5)
+            return "刚刚";
+        if (span.TotalSeconds < 60)
+            return $"{(int)span.TotalSeconds} 秒前";
+        if (span.TotalMinutes < 60)
+            return $"{(int)span.TotalMinutes} 分钟前";
+        if (span.TotalHours < 24)
+            return $"{(int)span.TotalHours} 小时前";
+        return $"{(int)span.TotalDays} 天前";
+    }
+}
