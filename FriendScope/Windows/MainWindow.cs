@@ -116,6 +116,7 @@ public sealed class MainWindow : Window
 
     private void DrawToolbar()
     {
+        // 第一行：自动刷新控制
         var autoRefresh = config.AutoRefresh;
         if (ImGui.Checkbox("自动刷新", ref autoRefresh))
         {
@@ -143,13 +144,32 @@ public sealed class MainWindow : Window
             saveConfig();
         }
 
-        ImGui.SameLine();
-        var notify = config.NotifyWorldChange;
-        if (ImGui.Checkbox("换服提醒", ref notify))
+        // 第二行：聊天栏提醒开关
+        var notifyWorld = config.NotifyWorldChange;
+        if (ImGui.Checkbox("换服提醒", ref notifyWorld))
         {
-            config.NotifyWorldChange = notify;
+            config.NotifyWorldChange = notifyWorld;
             saveConfig();
         }
+
+        ImGui.SameLine();
+        var notifyOnline = config.NotifyOnline;
+        if (ImGui.Checkbox("上线提醒", ref notifyOnline))
+        {
+            config.NotifyOnline = notifyOnline;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
+        var notifyFollowedOnly = config.NotifyFollowedOnly;
+        if (ImGui.Checkbox("只提醒关注", ref notifyFollowedOnly))
+        {
+            config.NotifyFollowedOnly = notifyFollowedOnly;
+            saveConfig();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("勾选后，换服提醒与上线提醒只对星标关注的好友发送聊天通知（改名提醒不受影响）。");
 
         ImGui.SameLine();
         var notifyRename = config.NotifyRename;
@@ -159,7 +179,15 @@ public sealed class MainWindow : Window
             saveConfig();
         }
 
-        // 第二行：筛选与搜索
+        // 第三行：筛选、排序与搜索
+        var onlyFollowed = config.OnlyFollowed;
+        if (ImGui.Checkbox("只看关注", ref onlyFollowed))
+        {
+            config.OnlyFollowed = onlyFollowed;
+            saveConfig();
+        }
+
+        ImGui.SameLine();
         var onlyOnline = config.OnlyOnline;
         if (ImGui.Checkbox("只看在线", ref onlyOnline))
         {
@@ -177,7 +205,7 @@ public sealed class MainWindow : Window
 
         ImGui.SameLine();
         var sortMode = config.SortMode;
-        ImGui.SetNextItemWidth(130);
+        ImGui.SetNextItemWidth(120);
         if (ImGui.Combo("##sort", ref sortMode, new[] { "按服务器", "按在线", "按名字", "按最近变动" }, 4))
         {
             config.SortMode = Math.Clamp(sortMode, 0, 3);
@@ -188,7 +216,7 @@ public sealed class MainWindow : Window
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##search", "搜索名字 / 服务器 / 区域 / 部队", ref search, 64);
 
-        // 第三行：关闭主窗口后的圆形按钮
+        // 第四行：关闭主窗口后的圆形按钮
         var showButton = config.ShowFloatButton;
         if (ImGui.Checkbox("关闭主窗口后显示圆形按钮", ref showButton))
         {
@@ -241,6 +269,7 @@ public sealed class MainWindow : Window
         var now = DateTime.UtcNow;
         var visible = service.Friends
             .Where(MatchesSearch)
+            .Where(f => !config.OnlyFollowed || IsFollowed(f.ContentId))
             .Where(f => !config.OnlyOnline || f.Online)
             .Where(f => config.ShowOffline || f.Online)
             .ToList();
@@ -291,8 +320,22 @@ public sealed class MainWindow : Window
     {
         ImGui.TableNextRow();
 
-        // 名字 + 部队简称
+        // 星标关注 + 名字 + 部队简称
         ImGui.TableNextColumn();
+        var followed = IsFollowed(friend.ContentId);
+        ImGui.PushID($"star-{friend.ContentId}");
+        ImGui.PushStyleColor(ImGuiCol.Text, followed ? HeaderColor : DimColor);
+        ImGui.PushStyleColor(ImGuiCol.Button, Vector4.Zero);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(1f, 1f, 1f, 0.12f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(1f, 1f, 1f, 0.22f));
+        if (ImGui.SmallButton(followed ? "★" : "☆"))
+            ToggleFollow(friend.ContentId);
+        ImGui.PopStyleColor(4);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(followed ? "已关注（点击取消关注）" : "点击关注好友（换服/上线提醒与「只看关注」生效）");
+        ImGui.PopID();
+
+        ImGui.SameLine(0f, 4f);
         var nameColor = friend.Online ? TextColor : OfflineColor;
         var note = GetNote(friend.ContentId);
         var noteText = note?.Note;
@@ -404,6 +447,10 @@ public sealed class MainWindow : Window
             return;
 
         var note = GetNote(friend.ContentId);
+        var followed = IsFollowed(friend.ContentId);
+
+        if (ImGui.MenuItem(followed ? "取消关注" : "关注好友"))
+            ToggleFollow(friend.ContentId);
 
         if (ImGui.MenuItem("设置备注…"))
             RequestNoteEditor(friend);
@@ -505,6 +552,17 @@ public sealed class MainWindow : Window
         noteEditingId = friend.ContentId;
         noteBuffer = GetNote(friend.ContentId)?.Note ?? string.Empty;
         focusNoteInput = true;
+    }
+
+    private bool IsFollowed(ulong contentId)
+        => config.FollowedFriends?.Contains(contentId) ?? false;
+
+    private void ToggleFollow(ulong contentId)
+    {
+        config.FollowedFriends ??= new HashSet<ulong>();
+        if (!config.FollowedFriends.Add(contentId))
+            config.FollowedFriends.Remove(contentId);
+        saveConfig();
     }
 
     private FriendNote? GetNote(ulong contentId)

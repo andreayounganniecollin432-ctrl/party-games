@@ -48,6 +48,8 @@ public sealed class Plugin : IDalamudPlugin
 
         configuration = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         configuration.LastKnown ??= new Dictionary<ulong, CachedFriend>();
+        configuration.FriendNotes ??= new Dictionary<ulong, FriendNote>();
+        configuration.FollowedFriends ??= new HashSet<ulong>();
         if (configuration.RefreshIntervalSeconds < 20)
             configuration.RefreshIntervalSeconds = 60;
 

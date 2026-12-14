@@ -249,7 +249,7 @@ public sealed class FriendListService
                     changes.RemoveAt(changes.Count - 1);
                 changeHighlights[contentId] = change;
 
-                if (config.NotifyWorldChange)
+                if (config.NotifyWorldChange && ShouldNotifyForFriend(contentId))
                     chatGui.Print($"好友 {DisplayName(contentId, name)} 从「{prev.CurrentWorldName}」换到了「{currentWorldName}」", "好友雷达");
             }
 
@@ -270,7 +270,11 @@ public sealed class FriendListService
             if (!online)
                 changeHighlights.Remove(contentId);
 
-            if (previous.TryGetValue(contentId, out var prevOnline) && !prevOnline.Online && online && config.NotifyOnline)
+            if (previous.TryGetValue(contentId, out var prevOnline)
+                && !prevOnline.Online
+                && online
+                && config.NotifyOnline
+                && ShouldNotifyForFriend(contentId))
                 chatGui.Print($"好友 {DisplayName(contentId, name)} 上线了（{currentWorldName}）", "好友雷达");
 
             var entry = new FriendSnapshot
@@ -378,6 +382,10 @@ public sealed class FriendListService
         => config.FriendNotes.TryGetValue(contentId, out var note) && !string.IsNullOrEmpty(note.Note)
             ? note.Note
             : fallback;
+
+    /// <summary>判断换服/上线聊天提醒是否应对该好友发送（开启「只提醒关注」时仅关注好友通过）。</summary>
+    private bool ShouldNotifyForFriend(ulong contentId)
+        => !config.NotifyFollowedOnly || (config.FollowedFriends?.Contains(contentId) ?? false);
 
     /// <summary>只要不是「纯离线位」就算在线。Offline 本身是 0，所以不能直接判断 == Online。</summary>
     private static bool IsOnline(ulong flags)

@@ -25,6 +25,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>好友改名时在聊天栏提醒。</summary>
     public bool NotifyRename { get; set; } = true;
 
+    /// <summary>换服提醒与上线提醒是否只针对关注的好友（默认开）。</summary>
+    public bool NotifyFollowedOnly { get; set; } = true;
+
     /// <summary>列表里是否显示离线好友。</summary>
     public bool ShowOffline { get; set; } = true;
 
@@ -33,6 +36,9 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>只看在线好友。</summary>
     public bool OnlyOnline { get; set; }
+
+    /// <summary>只看已关注的好友（默认关）。</summary>
+    public bool OnlyFollowed { get; set; }
 
     /// <summary>登录后自动打开窗口。</summary>
     public bool OpenOnLogin { get; set; }
@@ -50,6 +56,9 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>自己给好友起的备注，按 ContentId 保存，好友改名也不会丢。</summary>
     public Dictionary<ulong, FriendNote> FriendNotes { get; set; } = new();
+
+    /// <summary>已关注的好友 ContentId 集合，按 ContentId 保存，好友改名不会丢。</summary>
+    public HashSet<ulong> FollowedFriends { get; set; } = new();
 }
 
 /// <summary>一条好友备注。</summary>
