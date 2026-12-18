@@ -74,7 +74,7 @@ public sealed class Plugin : IDalamudPlugin
         syncClient = new SyncClient(config, log);
         nameplateService = new NameplateService(
             namePlateGui, objectTable, clientState, gameGui,
-            stickerManager, syncClient, config, plateFontManager);
+            stickerManager, syncClient, config, plateFontManager, log);
 
         configWindow = new ConfigWindow(this, config, syncClient, stickerManager, objectTable, plateFontManager);
         windowSystem.AddWindow(configWindow);
@@ -147,13 +147,20 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PumpRedraws()
     {
-        if (EffectClock.ElapsedMs - lastRedrawMs < 16)
+        // Dalamud 的 INamePlateGui.RequestRedraw() 会让游戏**全量重算所有名牌**，
+        // 官方文档明确说不应每帧调用。原来 16ms（60fps）一次，只要有人开了动画特效
+        // 游戏名牌更新路径就被打爆 —— 崩溃栈「OnNamePlateUpdate → 游戏原始函数」正是这条。
+        // 降到 100ms（10fps）：文字颜色流动的观感完全够用，游戏重算次数降 6 倍。
+        if (EffectClock.ElapsedMs - lastRedrawMs < RedrawIntervalMs)
             return;
         lastRedrawMs = EffectClock.ElapsedMs;
 
         if (nameplateService.HasAnimatedProfile)
             namePlateGui.RequestRedraw();
     }
+
+    /// <summary>强制重绘的名牌刷新间隔（毫秒）。100ms ≈ 10fps，对文字颜色动画足够。</summary>
+    private const int RedrawIntervalMs = 100;
 
     public void SaveConfig()
     {

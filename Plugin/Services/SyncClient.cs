@@ -190,7 +190,7 @@ public class SyncClient : IDisposable
             {
                 foreach (var item in items.EnumerateArray())
                 {
-                    var profile = item.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    var profile = SanitizeRemote(item.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
                     if (profile != null && !string.IsNullOrWhiteSpace(profile.PlayerKey))
                     {
                         if (profile.EffectId < 0)
@@ -201,7 +201,7 @@ public class SyncClient : IDisposable
             }
             else if (type == "profile_update" && root.TryGetProperty("profile", out var pElem))
             {
-                var profile = pElem.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                var profile = SanitizeRemote(pElem.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
                 if (profile != null && !string.IsNullOrWhiteSpace(profile.PlayerKey))
                 {
                     if (profile.EffectId < 0)
@@ -214,6 +214,99 @@ public class SyncClient : IDisposable
         {
             log.Warning($"解析同步消息失败: {ex.Message}");
         }
+    }
+
+    private static readonly JsonSerializerOptions RemoteJsonOpts =
+        new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>
+    /// 远端 Profile 来自公共 WebSocket，任何人都能发，内容不可信。
+    /// 这里做长度 / 格式 / 范围清洗，避免异常数据进入渲染路径
+    /// （比如超长 CustomName 塞进游戏名牌缓冲区）。
+    /// </summary>
+    private static NameplateProfile? SanitizeRemote(NameplateProfile? p)
+    {
+        if (p == null)
+            return null;
+
+        // 名称：限制长度（本地输入框是 48，远端不设防）
+        if (!string.IsNullOrEmpty(p.CustomName) && p.CustomName.Length > 48)
+            p.CustomName = p.CustomName[..48];
+
+        // Hex 颜色：格式不对就回退默认
+        static string Hex(string? v, string fallback)
+            => !string.IsNullOrWhiteSpace(v) && v.Length == 7 && v[0] == '#'
+               && v.Skip(1).All(Uri.IsHexDigit) ? v : fallback;
+
+        p.StartColorHex = Hex(p.StartColorHex, "#FF9EBB");
+        p.EndColorHex = Hex(p.EndColorHex, "#9ED8FF");
+        p.GlowColorHex = Hex(p.GlowColorHex, "#3A1C2E");
+        p.FillColorHex = Hex(p.FillColorHex, "#FFFFFF");
+        p.EdgeColorHex = Hex(p.EdgeColorHex, "#3A1C2E");
+        p.PlateGlowHex = Hex(p.PlateGlowHex, "#FF6AF0");
+        p.PlateStartHex = Hex(p.PlateStartHex, "#D63BFF");
+        p.PlateEndHex = Hex(p.PlateEndHex, "#7B2CBF");
+        p.PlateFillHex = Hex(p.PlateFillHex, "#FFFFFF");
+        p.PlateOutlineHex = Hex(p.PlateOutlineHex, "#FFB6D5");
+        p.PlateInnerOutlineHex = Hex(p.PlateInnerOutlineHex, "#FF7FA8");
+        p.PlatePawHex = Hex(p.PlatePawHex, "#FF8FB8");
+
+        if (p.CustomPaletteHexes != null)
+        {
+            if (p.CustomPaletteHexes.Length > 16)
+                p.CustomPaletteHexes = p.CustomPaletteHexes[..16];
+            for (int i = 0; i < p.CustomPaletteHexes.Length; i++)
+                p.CustomPaletteHexes[i] = Hex(p.CustomPaletteHexes[i], "#FFFFFF");
+        }
+
+        // 数值：全部夹到 UI 允许的区间
+        static float Clamp(float v, float lo, float hi, float fallback)
+            => float.IsFinite(v) ? Math.Clamp(v, lo, hi) : fallback;
+
+        p.FlowSpeed = Clamp(p.FlowSpeed, 0.1f, 5f, 1f);
+        p.SparkleCount = Math.Clamp(p.SparkleCount, 0, 64);
+        p.StickerSize = Clamp(p.StickerSize, 0f, 128f, 24f);
+        p.ParticleScale = Clamp(p.ParticleScale, 0.1f, 5f, 1f);
+        p.EdgeStrength = Clamp(p.EdgeStrength, 0f, 2f, 0.6f);
+        p.EdgeIntensity = Clamp(p.EdgeIntensity, 0.2f, 1.5f, 0.45f);
+        p.PlateOpacity = Clamp(p.PlateOpacity, 0.2f, 1f, 1f);
+        p.PlateScale = Clamp(p.PlateScale, 0.6f, 1.6f, 1f);
+        p.PlateOffsetX = Clamp(p.PlateOffsetX, -200f, 200f, 0f);
+        p.PlateOffsetY = Clamp(p.PlateOffsetY, -200f, 200f, 0f);
+        p.PlateFontScale = Clamp(p.PlateFontScale, 0.7f, 1.6f, 1f);
+        p.PlateLetterSpacing = Clamp(p.PlateLetterSpacing, -2f, 8f, 0f);
+        p.PlateTextOutlineWidth = Math.Clamp(p.PlateTextOutlineWidth, 1, 3);
+        p.PlateCornerRadius = Clamp(p.PlateCornerRadius, 0f, 1f, 1f);
+        p.PlateOutlineWidth = Clamp(p.PlateOutlineWidth, 1f, 6f, 2f);
+        p.PlateOutlineGap = Clamp(p.PlateOutlineGap, 0f, 6f, 2f);
+        p.PlateInnerOutlineWidth = Clamp(p.PlateInnerOutlineWidth, 0f,4f, 1f);
+        p.PlatePawScale = Clamp(p.PlatePawScale, 0.5f, 2f, 1f);
+
+        // 字体 id：只接受已知前缀，避免任意字符串进入字体解析路径
+        if (string.IsNullOrWhiteSpace(p.PlateFontId)
+            || p.PlateFontId.Length > 64
+            || !(p.PlateFontId.StartsWith("builtin-", StringComparison.Ordinal)
+                 || p.PlateFontId == "system-arial-italic"
+                 || p.PlateFontId.StartsWith("user:", StringComparison.Ordinal)))
+        {
+            p.PlateFontId = "system-arial-italic";
+        }
+
+        // 特效 / 粒子 / 样式枚举：非法值回退 0
+        if (p.EffectId < -1 || p.EffectId > 9) p.EffectId = -1;
+        if (p.FlowMode < 0 || p.FlowMode > 5) p.FlowMode = 0;
+        p.ParticleKindId = Math.Clamp(p.ParticleKindId, 0, 9);
+        p.FillMode = p.FillMode == 1 ? 1 : 0;
+        p.EdgeMode = p.EdgeMode is 1 or 2 ? p.EdgeMode : 0;
+        p.PlateStyle = Math.Clamp(p.PlateStyle, 0, 2);
+        if (p.PlateThemeId != "cat-white" && p.PlateThemeId != "purple")
+            p.PlateThemeId = "cat-white";
+
+        // 自定义贴纸 base64：避免把超大图片塞进纹理
+        if (p.CustomStickerBase64 != null && p.CustomStickerBase64.Length > 200_000)
+            p.CustomStickerBase64 = null;
+
+        return p;
     }
 
     private async Task SendJsonAsync(object payload)

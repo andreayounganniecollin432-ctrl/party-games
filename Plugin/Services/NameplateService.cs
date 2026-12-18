@@ -26,6 +26,7 @@ public class NameplateService : IDisposable
     private readonly SyncClient syncClient;
     private readonly Configuration config;
     private readonly PlateFontManager? plateFontManager;
+    private readonly IPluginLog? log;
 
     /// <summary>当前视野内是否存在使用动画特效的玩家名牌。</summary>
     public bool HasAnimatedProfile { get; private set; }
@@ -38,7 +39,8 @@ public class NameplateService : IDisposable
         StickerManager stickerManager,
         SyncClient syncClient,
         Configuration config,
-        PlateFontManager? plateFontManager = null)
+        PlateFontManager? plateFontManager = null,
+        IPluginLog? log = null)
     {
         this.namePlateGui = namePlateGui;
         this.objectTable = objectTable;
@@ -48,6 +50,7 @@ public class NameplateService : IDisposable
         this.syncClient = syncClient;
         this.config = config;
         this.plateFontManager = plateFontManager;
+        this.log = log;
 
         this.namePlateGui.OnNamePlateUpdate += OnNamePlateUpdate;
     }
@@ -78,39 +81,78 @@ public class NameplateService : IDisposable
     {
         foreach (var handler in handlers)
         {
-            if (handler.NamePlateKind != NamePlateKind.PlayerCharacter)
-                continue;
+            // 这里是插件唯一改写游戏名牌数据的地方，任何异常都不能冒回游戏回调 ——
+            // 那会直接把游戏名牌更新路径打断。逐 handler 兜底，坏一个不影响其他。
+            try
+            {
+                if (handler.NamePlateKind != NamePlateKind.PlayerCharacter)
+                    continue;
 
-            // 隐藏部队简称（对所有玩家生效，含自己）
-            if (config.HideFreeCompanyTag)
-                handler.FreeCompanyTag = SeString.Empty;
+                // 隐藏部队简称（对所有玩家生效，含自己）。
+                // 只在原本确实有内容时才清空：对没有部队的玩家写空串是没必要的改动。
+                if (config.HideFreeCompanyTag
+                    && handler.FreeCompanyTag is { } fc
+                    && !string.IsNullOrEmpty(fc.TextValue))
+                {
+                    handler.FreeCompanyTag = SeString.Empty;
+                }
 
-            var pc = handler.PlayerCharacter;
-            if (pc == null)
-                continue;
+                var pc = handler.PlayerCharacter;
+                if (pc == null)
+                    continue;
 
-            bool isLocal = objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId;
+                bool isLocal = objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId;
 
-            // 不再隐藏原生名字。
-            // 原因：隐藏后名字节点的 Width 变 0，坐标计算直接失效（上次就是因此把牌画飞到屏幕角落）。
-            // 而 ImGui 的底板本来就画在游戏文字之上，只要底板不透明就看不到原字，没必要动 handler.Name。
+                // 不再隐藏原生名字。
+                // 原因：隐藏后名字节点的 Width 变 0，坐标计算直接失效（上次就是因此把牌画飞到屏幕角落）。
+                // 而 ImGui 的底板本来就画在游戏文字之上，只要底板不透明就看不到原字，没必要动 handler.Name。
 
-            var profile = ResolveProfile(pc);
-            if (profile == null)
-                continue;
+                var profile = ResolveProfile(pc);
+                if (profile == null)
+                    continue;
 
-            if (profile.EffectId < 0)
-                profile.Migrate();
+                if (profile.EffectId < 0)
+                    profile.Migrate();
 
-            if (EffectRenderer.IsAnimated(profile))
-                HasAnimatedProfile = true;
+                if (EffectRenderer.IsAnimated(profile))
+                    HasAnimatedProfile = true;
 
-            var displayName = string.IsNullOrWhiteSpace(profile.CustomName)
-                ? pc.Name.TextValue
-                : profile.CustomName;
+                var displayName = string.IsNullOrWhiteSpace(profile.CustomName)
+                    ? pc.Name.TextValue
+                    : profile.CustomName;
 
-            var palette = PalettePresets.Resolve(profile);
-            handler.Name = EffectRenderer.Build(displayName, profile, palette);
+                // 空名字不要往游戏里写空 SeString：游戏名牌更新拿到非法状态可能崩。
+                if (string.IsNullOrWhiteSpace(displayName))
+                    continue;
+
+                var palette = PalettePresets.Resolve(profile);
+                var built = EffectRenderer.Build(displayName, profile, palette);
+
+                // 防御：写入的 SeString 不能比原名长太多。
+                // 远端 Profile（公共 WebSocket）的 CustomName 是不受控数据，
+                // 异常长度会让游戏名牌缓冲区拿到非法状态。
+                if (built != null)
+                {
+                    var original = handler.Name;
+                    if (original != null)
+                    {
+                        int origLen = original.TextValue?.Length ?? 0;
+                        int builtLen = built.TextValue?.Length ?? 0;
+                        if (origLen > 0 && builtLen > origLen * 4 + 64)
+                        {
+                            log?.Warning(
+                                $"[NameplateService] 名名字符串异常过长，跳过写入（原 {origLen} 字符 → 生成 {builtLen} 字符）");
+                            continue;
+                        }
+                    }
+
+                    handler.Name = built;
+                }
+            }
+            catch (Exception ex)
+            {
+                log?.Warning(ex, "[NameplateService] OnNamePlateUpdate 处理单个名牌时出错，已跳过该玩家。");
+            }
         }
     }
 
