@@ -57,13 +57,13 @@
     "LastUpdate": 1797245287
   },
   {
-    "Author": "pascalial98-hue / Coral",
-    "Name": "AeroFlight · 高级飞控",
+    "Author": "pascalial98-hue",
+    "Name": "AeroFlight · 高级飞控（修改版）",
     "Punchline": "用鼠标或手柄驾驶飞行坐骑：反打滚转、松手保持、侧飞和倒飞。",
-    "Description": "基于 AeroFlight 1.1.0.0 的改版：新增手柄右摇杆、鼠标/手柄翻滚辅助、松手保持姿态、特技姿态（侧飞/倒飞）。保留坐骑自动预设和 A+D 原地掉头。需要国服 Dalamud API 15；原版作者 pascalial98-hue。",
+    "Description": "基于 AeroFlight 1.1.0.0 的修改版：新增手柄右摇杆、鼠标/手柄翻滚辅助、松手保持姿态、特技姿态（侧飞/倒飞）。保留坐骑自动预设和 A+D 原地掉头。需要国服 Dalamud API 15；原版作者 pascalial98-hue。",
     "InternalName": "AeroFlight",
-    "AssemblyVersion": "1.3.0.1",
-    "TestingAssemblyVersion": "1.3.0.1",
+    "AssemblyVersion": "1.3.0.2",
+    "TestingAssemblyVersion": "1.3.0.2",
     "RepoUrl": "https://github.com/Andreayounganniecollin432-ctrl/party-games",
     "ApplicableVersion": "any",
     "Tags": ["flight", "mount", "joystick", "gamepad", "飞行", "坐骑", "摇杆", "手柄", "滚转"],
@@ -73,6 +73,6 @@
     "DownloadLinkInstall": "https://Andreayounganniecollin432-ctrl.github.io/party-games/AeroFlight.zip",
     "DownloadLinkUpdate": "https://Andreayounganniecollin432-ctrl.github.io/party-games/AeroFlight.zip",
     "DownloadLinkTesting": "https://Andreayounganniecollin432-ctrl.github.io/party-games/AeroFlight.zip",
-    "LastUpdate": 1797747746
+    "LastUpdate": 1797748371
   }
 ]
