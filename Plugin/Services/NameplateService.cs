@@ -58,16 +58,30 @@ public class NameplateService : IDisposable
     public static string GetPlayerKey(IPlayerCharacter pc)
     {
         var worldName = pc.HomeWorld.ValueNullable?.Name.ExtractText() ?? "Unknown";
-        return $"{pc.Name.TextValue}@{worldName}";
+        return $"{pc.Name.TextValue.Trim()}@{worldName.Trim()}";
     }
+
+    public static bool IsProfileOwner(NameplateProfile? profile, string? currentPlayerKey)
+        => profile != null
+           && !string.IsNullOrWhiteSpace(profile.PlayerKey)
+           && !string.IsNullOrWhiteSpace(currentPlayerKey)
+           && string.Equals(profile.PlayerKey.Trim(), currentPlayerKey.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private NameplateProfile? ResolveProfile(IPlayerCharacter pc)
     {
         var key = GetPlayerKey(pc);
+        bool isLocal = objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId;
 
-        if (objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId)
+        if (isLocal)
         {
-            return config.MyProfile.Enabled ? config.MyProfile : null;
+            var mine = config.MyProfile;
+            if (IsProfileOwner(mine, key))
+                return mine.Enabled ? mine : null;
+
+            // 当前登录的不是配置所属角色：不应用本地 MyProfile，当作普通玩家查远端
+            // （不受 ShowOthers 限制，避免该角色自己已同步的配置被误挡）
+            var localRemote = syncClient.GetOrRequestProfile(key);
+            return localRemote is { Enabled: true } ? localRemote : null;
         }
 
         if (!config.ShowOthers)

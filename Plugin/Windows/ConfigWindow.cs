@@ -21,6 +21,7 @@ public class ConfigWindow : Window
 
     private string customPngPath = string.Empty;
     private string importMessage = string.Empty;
+    private string identityNotice = string.Empty;
 
     // 改动自动同步：拖动滑块时不要每帧都发网络，节流到 0.8 秒
     private string lastFingerprint = string.Empty;
@@ -68,6 +69,33 @@ public class ConfigWindow : Window
         ImGui.TextColored(
             syncClient.IsConnected ? new Vector4(0.4f, 0.95f, 0.5f, 1f) : new Vector4(1f, 0.65f, 0.35f, 1f),
             $"同步状态: {syncClient.StatusText}  |  {onlinePart}");
+
+        string? currentKey = objectTable.LocalPlayer != null
+            ? NameplateService.GetPlayerKey(objectTable.LocalPlayer)
+            : null;
+        bool hasBoundOwner = !string.IsNullOrWhiteSpace(p.PlayerKey);
+        bool isProfileOwner = currentKey != null && NameplateService.IsProfileOwner(p, currentKey);
+        bool isOtherAccount = hasBoundOwner && currentKey != null && !isProfileOwner;
+
+        if (isOtherAccount)
+        {
+            ImGui.TextColored(
+                new Vector4(1f, 0.72f, 0.30f, 1f),
+                $"⚠ 当前角色 ({currentKey}) 不是配置所属角色 ({p.PlayerKey})：本页配置不会应用到当前角色，也不会上传到云端。");
+        }
+        else if (hasBoundOwner)
+        {
+            ImGui.TextDisabled($"配置所属角色: {p.PlayerKey}");
+        }
+        else if (currentKey != null)
+        {
+            ImGui.TextDisabled($"配置尚未绑定角色（保存时将绑定到当前角色 {currentKey}）");
+        }
+
+        if (!string.IsNullOrEmpty(identityNotice))
+        {
+            ImGui.TextWrapped(identityNotice);
+        }
 
         ImGui.Separator();
 
@@ -225,17 +253,32 @@ public class ConfigWindow : Window
                 plugin.SaveConfig();
                 syncClient.Start();
             }
+
+            ImGui.SameLine();
+            if (ImGui.Button("重置身份绑定并清空本地配置"))
+            {
+                ResetIdentityAndLocalProfile();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("清空当前本地 MyProfile 与角色绑定，方便重新设置。\n注意：当前同步协议仅支持覆盖写入（upsert），无法删除服务器旧记录，需等对应角色覆盖或由服务端清理。");
+            }
         }
 
         ImGui.Spacing();
+        ImGui.BeginDisabled(isOtherAccount);
         if (ImGui.Button("保存并同步到云端", new Vector2(-1, 32)))
         {
             SaveAndSync();
         }
+        ImGui.EndDisabled();
 
         // 任何一项改动（粒子开关、数量、颜色、贴纸…）都会在 0.8 秒内自动上云，
-        // 不用再依赖玩家记得点上面那个按钮。
-        AutoSyncIfChanged();
+        // 不用再依赖玩家记得点上面那个按钮。非配置所属角色登录时不触发自动同步。
+        if (!isOtherAccount)
+        {
+            AutoSyncIfChanged();
+        }
     }
 
     private static string BuildProfileFingerprint(NameplateProfile p)
@@ -681,16 +724,47 @@ public class ConfigWindow : Window
         }
     }
 
-    private void SaveAndSync()
+    private void ResetIdentityAndLocalProfile()
     {
+        var oldKey = config.MyProfile.PlayerKey;
+        config.MyProfile = new NameplateProfile();
+        config.MyProfile.Migrate();
         if (objectTable.LocalPlayer != null)
         {
             config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
         }
+
+        lastFingerprint = BuildProfileFingerprint(config.MyProfile);
+        lastAutoSyncUtc = DateTime.UtcNow;
+        syncClient.ClearCache();
+        plugin.SaveConfig();
+        plugin.RequestNameplateRedraw();
+
+        identityNotice = string.IsNullOrWhiteSpace(oldKey)
+            ? "已清空本地配置。请重新设置后保存同步。"
+            : $"已清空本地配置并解除与「{oldKey}」的绑定。注意：服务器当前协议（upsert）不支持删除旧记录，历史脏数据需等对应角色覆盖更新或由服务端清理。";
+    }
+
+    private void SaveAndSync()
+    {
+        string? currentKey = objectTable.LocalPlayer != null
+            ? NameplateService.GetPlayerKey(objectTable.LocalPlayer)
+            : null;
+
+        // 仅当 PlayerKey 为空时首次绑定；已绑定其他角色时绝不覆盖，也不上传
+        if (string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey) && currentKey != null)
+        {
+            config.MyProfile.PlayerKey = currentKey;
+        }
+
+        bool canUpload = currentKey != null && NameplateService.IsProfileOwner(config.MyProfile, currentKey);
         lastFingerprint = BuildProfileFingerprint(config.MyProfile);
         lastAutoSyncUtc = DateTime.UtcNow;
         plugin.SaveConfig();
         plugin.RequestNameplateRedraw();
-        _ = syncClient.PublishProfileAsync(config.MyProfile);
+        if (canUpload)
+        {
+            _ = syncClient.PublishProfileAsync(config.MyProfile);
+        }
     }
 }

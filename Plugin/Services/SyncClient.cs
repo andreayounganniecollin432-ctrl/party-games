@@ -16,8 +16,9 @@ public class SyncClient : IDisposable
 {
     private readonly Configuration config;
     private readonly IPluginLog log;
-    private readonly ConcurrentDictionary<string, NameplateProfile?> cache = new();
-    private readonly ConcurrentDictionary<string, long> pendingQueryTime = new();
+    private readonly Func<string?>? getCurrentLocalPlayerKey;
+    private readonly ConcurrentDictionary<string, NameplateProfile?> cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> pendingQueryTime = new(StringComparer.OrdinalIgnoreCase);
 
     private ClientWebSocket? ws;
     private CancellationTokenSource? cts;
@@ -29,10 +30,11 @@ public class SyncClient : IDisposable
     public int OnlineCount { get; private set; }
     public int ProfileCount { get; private set; }
 
-    public SyncClient(Configuration config, IPluginLog log)
+    public SyncClient(Configuration config, IPluginLog log, Func<string?>? getCurrentLocalPlayerKey = null)
     {
         this.config = config;
         this.log = log;
+        this.getCurrentLocalPlayerKey = getCurrentLocalPlayerKey;
     }
 
     public void Start()
@@ -65,19 +67,29 @@ public class SyncClient : IDisposable
 
     public NameplateProfile? GetOrRequestProfile(string playerKey)
     {
-        if (cache.TryGetValue(playerKey, out var profile))
+        var normalizedKey = playerKey?.Trim();
+        if (string.IsNullOrEmpty(normalizedKey))
+            return null;
+
+        if (cache.TryGetValue(normalizedKey, out var profile))
             return profile;
 
         if (!IsConnected)
             return null;
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (pendingQueryTime.TryGetValue(playerKey, out var lastTs) && now - lastTs < 15)
+        if (pendingQueryTime.TryGetValue(normalizedKey, out var lastTs) && now - lastTs < 15)
             return null;
 
-        pendingQueryTime[playerKey] = now;
-        _ = SendJsonAsync(new { type = "query", keys = new[] { playerKey } });
+        pendingQueryTime[normalizedKey] = now;
+        _ = SendJsonAsync(new { type = "query", keys = new[] { normalizedKey } });
         return null;
+    }
+
+    public void ClearCache()
+    {
+        cache.Clear();
+        pendingQueryTime.Clear();
     }
 
     public Task PublishProfileAsync(NameplateProfile profile)
@@ -85,6 +97,18 @@ public class SyncClient : IDisposable
         if (!IsConnected || string.IsNullOrWhiteSpace(profile.PlayerKey))
             return Task.CompletedTask;
 
+        // 防止登录他人账号时把本地 MyProfile 上传到他人 key 造成云端污染
+        if (getCurrentLocalPlayerKey != null)
+        {
+            var currentKey = getCurrentLocalPlayerKey();
+            if (!NameplateService.IsProfileOwner(profile, currentKey))
+            {
+                log.Information($"跳过云端上传：配置所属角色 ({profile.PlayerKey}) 与当前登录角色 ({currentKey ?? "未登录"}) 不一致。");
+                return Task.CompletedTask;
+            }
+        }
+
+        profile.PlayerKey = profile.PlayerKey.Trim();
         profile.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         return SendJsonAsync(new { type = "upsert", profile });
     }
@@ -101,7 +125,9 @@ public class SyncClient : IDisposable
                 StatusText = "已连接";
                 log.Information($"NameplateSync 已连接到同步服务器: {config.ServerUrl}");
 
-                if (!string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey))
+                if (!string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey)
+                    && (getCurrentLocalPlayerKey == null
+                        || NameplateService.IsProfileOwner(config.MyProfile, getCurrentLocalPlayerKey())))
                 {
                     await PublishProfileAsync(config.MyProfile);
                 }
@@ -191,9 +217,10 @@ public class SyncClient : IDisposable
             {
                 foreach (var item in items.EnumerateArray())
                 {
-                    var profile = SanitizeRemote(item.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
+                    var profile = SanitizeRemote(item.Deserialize<NameplateProfile>(RemoteJsonOpts));
                     if (profile != null && !string.IsNullOrWhiteSpace(profile.PlayerKey))
                     {
+                        profile.PlayerKey = profile.PlayerKey.Trim();
                         if (profile.EffectId < 0)
                             profile.Migrate();
                         cache[profile.PlayerKey] = profile;
@@ -202,9 +229,10 @@ public class SyncClient : IDisposable
             }
             else if (type == "profile_update" && root.TryGetProperty("profile", out var pElem))
             {
-                var profile = SanitizeRemote(pElem.Deserialize<NameplateProfile>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
+                var profile = SanitizeRemote(pElem.Deserialize<NameplateProfile>(RemoteJsonOpts));
                 if (profile != null && !string.IsNullOrWhiteSpace(profile.PlayerKey))
                 {
+                    profile.PlayerKey = profile.PlayerKey.Trim();
                     if (profile.EffectId < 0)
                         profile.Migrate();
                     cache[profile.PlayerKey] = profile;

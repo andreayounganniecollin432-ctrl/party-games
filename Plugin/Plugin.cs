@@ -24,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly INamePlateGui namePlateGui;
     private readonly IClientState clientState;
     private readonly IObjectTable objectTable;
+    private readonly IPluginLog log;
     /// <summary>D3D 渲染层 hook Present 需要用。</summary>
     private readonly IGameInteropProvider interopProvider;
 
@@ -56,6 +57,7 @@ public sealed class Plugin : IDalamudPlugin
         this.namePlateGui = namePlateGui;
         this.clientState = clientState;
         this.objectTable = objectTable;
+        this.log = log;
         this.interopProvider = interopProvider;
 
         config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
@@ -71,7 +73,7 @@ public sealed class Plugin : IDalamudPlugin
         CustomPlateRenderer.Log = log;
         CustomPlateRenderer.ResetPlateTextures();
         LoadPlateTextures(textureProvider, log);
-        syncClient = new SyncClient(config, log);
+        syncClient = new SyncClient(config, log, GetCurrentLocalPlayerKey);
         nameplateService = new NameplateService(
             namePlateGui, objectTable, clientState, gameGui,
             stickerManager, syncClient, config, plateFontManager, log);
@@ -111,18 +113,48 @@ public sealed class Plugin : IDalamudPlugin
 
         if (clientState.IsLoggedIn && objectTable.LocalPlayer != null)
         {
-            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
+            TryBindOwnerIfEmpty(NameplateService.GetPlayerKey(objectTable.LocalPlayer));
         }
 
         syncClient.Start();
+    }
+
+    private string? GetCurrentLocalPlayerKey()
+        => objectTable.LocalPlayer != null ? NameplateService.GetPlayerKey(objectTable.LocalPlayer) : null;
+
+    /// <summary>
+    /// 仅在 MyProfile.PlayerKey 为空时首次绑定；若已绑定到其他角色，绝不覆盖，只打日志提醒。
+    /// 返回 true 表示当前登录角色就是配置所属角色。
+    /// </summary>
+    private bool TryBindOwnerIfEmpty(string currentKey)
+    {
+        if (string.IsNullOrWhiteSpace(currentKey))
+            return false;
+
+        if (string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey))
+        {
+            config.MyProfile.PlayerKey = currentKey;
+            pluginInterface.SavePluginConfig(config);
+            log.Information($"首次绑定本地配置所属角色: {currentKey}");
+            return true;
+        }
+
+        if (NameplateService.IsProfileOwner(config.MyProfile, currentKey))
+            return true;
+
+        log.Information($"当前角色 ({currentKey}) 不是配置所属角色 ({config.MyProfile.PlayerKey})，已跳过应用与云端上传。");
+        return false;
     }
 
     private void OnLogin()
     {
         if (objectTable.LocalPlayer != null)
         {
-            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
-            _ = syncClient.PublishProfileAsync(config.MyProfile);
+            var currentKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
+            if (TryBindOwnerIfEmpty(currentKey))
+            {
+                _ = syncClient.PublishProfileAsync(config.MyProfile);
+            }
         }
     }
 
