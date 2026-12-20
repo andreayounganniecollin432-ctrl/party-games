@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Plugin.Services;
+using NameplateSync.Effects;
 using NameplateSync.Models;
 
 namespace NameplateSync.Services;
@@ -301,6 +302,7 @@ public class SyncClient : IDisposable
         p.PlateStyle = Math.Clamp(p.PlateStyle, 0, 2);
         if (p.PlateThemeId != "cat-white" && p.PlateThemeId != "purple")
             p.PlateThemeId = "cat-white";
+        p.PlateVectorStyleId = CustomPlateRenderer.NormalizeVectorStyleId(p.PlateVectorStyleId);
 
         // 自定义贴纸 base64：避免把超大图片塞进纹理
         if (p.CustomStickerBase64 != null && p.CustomStickerBase64.Length > 200_000)
