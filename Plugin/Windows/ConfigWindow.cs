@@ -23,6 +23,12 @@ public class ConfigWindow : Window
     private string importMessage = string.Empty;
     private string identityNotice = string.Empty;
 
+    private string deleteTargetKey = string.Empty;
+    private string? pendingDeleteKey;
+    private bool deleteInProgress;
+    private string deleteFeedback = string.Empty;
+    private bool deleteFeedbackIsError;
+
     // 改动自动同步：拖动滑块时不要每帧都发网络，节流到 0.8 秒
     private string lastFingerprint = string.Empty;
     private DateTime lastAutoSyncUtc = DateTime.MinValue;
@@ -82,6 +88,18 @@ public class ConfigWindow : Window
             ImGui.TextColored(
                 new Vector4(1f, 0.72f, 0.30f, 1f),
                 $"⚠ 当前角色 ({currentKey}) 不是配置所属角色 ({p.PlayerKey})：本页配置不会应用到当前角色，也不会上传到云端。");
+            if (ImGui.SmallButton($"删除当前角色 ({currentKey}) 的云端脏记录"))
+            {
+                pendingDeleteKey = currentKey;
+                deleteFeedback = string.Empty;
+            }
+            DrawPendingDeleteConfirmBar("top");
+            if (!string.IsNullOrEmpty(deleteFeedback))
+            {
+                ImGui.TextColored(
+                    deleteFeedbackIsError ? new Vector4(1f, 0.50f, 0.45f, 1f) : new Vector4(0.4f, 0.95f, 0.5f, 1f),
+                    deleteFeedback);
+            }
         }
         else if (hasBoundOwner)
         {
@@ -261,7 +279,13 @@ public class ConfigWindow : Window
             }
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("清空当前本地 MyProfile 与角色绑定，方便重新设置。\n注意：当前同步协议仅支持覆盖写入（upsert），无法删除服务器旧记录，需等对应角色覆盖或由服务端清理。");
+                ImGui.SetTooltip("清空当前本地 MyProfile 与角色绑定，方便重新设置（不会删除服务器记录）。");
+            }
+
+            if (ImGui.TreeNode("清理云端记录"))
+            {
+                DrawCloudDeleteControls(p);
+                ImGui.TreePop();
             }
         }
 
@@ -722,6 +746,89 @@ public class ConfigWindow : Window
         {
             importMessage = $"导入失败: {ex.Message}";
         }
+    }
+
+    private void DrawCloudDeleteControls(NameplateProfile p)
+    {
+        ImGui.TextDisabled("删除服务器上的云端记录（不会清空本地配置；需服务器已部署 delete 协议）。");
+
+        bool hasOwnKey = !string.IsNullOrWhiteSpace(p.PlayerKey);
+        ImGui.BeginDisabled(!syncClient.IsConnected || !hasOwnKey || deleteInProgress);
+        if (ImGui.Button("删除我当前的云端记录"))
+        {
+            pendingDeleteKey = p.PlayerKey.Trim();
+            deleteFeedback = string.Empty;
+        }
+        ImGui.EndDisabled();
+        if (hasOwnKey && ImGui.IsItemHovered())
+            ImGui.SetTooltip($"目标：{p.PlayerKey}");
+
+        ImGui.SetNextItemWidth(MathF.Min(240f, MathF.Max(140f, ImGui.GetContentRegionAvail().X - 130f)));
+        ImGui.InputTextWithHint("##DeleteTargetKey", "名字@区服", ref deleteTargetKey, 128);
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!syncClient.IsConnected || string.IsNullOrWhiteSpace(deleteTargetKey) || deleteInProgress);
+        if (ImGui.Button("删除云端记录"))
+        {
+            pendingDeleteKey = deleteTargetKey.Trim();
+            deleteFeedback = string.Empty;
+        }
+        ImGui.EndDisabled();
+
+        DrawPendingDeleteConfirmBar("sync");
+
+        if (!string.IsNullOrEmpty(deleteFeedback))
+        {
+            ImGui.TextColored(
+                deleteFeedbackIsError ? new Vector4(1f, 0.50f, 0.45f, 1f) : new Vector4(0.4f, 0.95f, 0.5f, 1f),
+                deleteFeedback);
+        }
+    }
+
+    private void DrawPendingDeleteConfirmBar(string idScope)
+    {
+        if (string.IsNullOrEmpty(pendingDeleteKey))
+            return;
+
+        ImGui.PushID($"confirm_del_{idScope}");
+        var target = pendingDeleteKey;
+        ImGui.TextColored(new Vector4(1f, 0.72f, 0.30f, 1f), $"确认删除云端记录「{target}」？（本地配置不受影响）");
+        ImGui.BeginDisabled(deleteInProgress || !syncClient.IsConnected);
+        if (ImGui.SmallButton("确认删除"))
+        {
+            pendingDeleteKey = null;
+            ExecuteCloudDelete(target);
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        if (ImGui.SmallButton("取消"))
+        {
+            pendingDeleteKey = null;
+        }
+        ImGui.PopID();
+    }
+
+    private void ExecuteCloudDelete(string targetKey)
+    {
+        deleteInProgress = true;
+        deleteFeedback = $"正在删除：{targetKey}…";
+        deleteFeedbackIsError = false;
+
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            bool ok = await syncClient.DeleteProfileAsync(targetKey);
+            deleteInProgress = false;
+            if (ok)
+            {
+                deleteFeedback = $"已删除：{targetKey}";
+                deleteFeedbackIsError = false;
+                plugin.RequestNameplateRedraw();
+            }
+            else
+            {
+                deleteFeedback = $"删除失败：{targetKey}（超时、未连接或服务端尚未部署 delete 协议）";
+                deleteFeedbackIsError = true;
+            }
+        });
     }
 
     private void ResetIdentityAndLocalProfile()

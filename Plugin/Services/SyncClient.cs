@@ -19,6 +19,7 @@ public class SyncClient : IDisposable
     private readonly Func<string?>? getCurrentLocalPlayerKey;
     private readonly ConcurrentDictionary<string, NameplateProfile?> cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, long> pendingQueryTime = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> pendingDeletes = new(StringComparer.OrdinalIgnoreCase);
 
     private ClientWebSocket? ws;
     private CancellationTokenSource? cts;
@@ -62,6 +63,7 @@ public class SyncClient : IDisposable
         ws = null;
         OnlineCount = 0;
         ProfileCount = 0;
+        FailAllPendingDeletes();
         StatusText = "已断开";
     }
 
@@ -90,6 +92,68 @@ public class SyncClient : IDisposable
     {
         cache.Clear();
         pendingQueryTime.Clear();
+    }
+
+    /// <summary>
+    /// 请求服务端删除指定 playerKey 的云端配置记录，并等待 deleted 响应（默认超时 8 秒）。
+    /// 收到 deleted 后仅清理本地远端缓存，不清空本地 MyProfile；失败或超时返回 false 且不抛异常。
+    /// </summary>
+    public async Task<bool> DeleteProfileAsync(string playerKey, int timeoutMs = 8000)
+    {
+        try
+        {
+            var normalizedKey = playerKey?.Trim();
+            if (string.IsNullOrEmpty(normalizedKey) || normalizedKey.Length > 128)
+            {
+                log.Warning("删除云端配置失败：playerKey 为空或超过 128 字符。");
+                return false;
+            }
+
+            if (!IsConnected)
+            {
+                log.Warning($"删除云端配置失败（{normalizedKey}）：当前未连接到同步服务器。");
+                return false;
+            }
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pendingDeletes.AddOrUpdate(normalizedKey, tcs, (_, prev) =>
+            {
+                prev.TrySetResult(false);
+                return tcs;
+            });
+
+            try
+            {
+                await SendJsonAsync(new { type = "delete", playerKey = normalizedKey });
+                var completed = await Task.WhenAny(tcs.Task, Task.Delay(Math.Max(1000, timeoutMs)));
+                if (completed == tcs.Task && await tcs.Task)
+                {
+                    log.Information($"已删除云端配置记录: {normalizedKey}");
+                    return true;
+                }
+
+                log.Warning($"删除云端配置超时或被拒绝（{normalizedKey}）：服务端可能尚未部署 delete 协议或连接中断。");
+                return false;
+            }
+            finally
+            {
+                pendingDeletes.TryRemove(normalizedKey, out _);
+            }
+        }
+        catch (Exception ex)
+        {
+            log.Warning($"删除云端配置异常（{playerKey}）: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void FailAllPendingDeletes()
+    {
+        foreach (var kv in pendingDeletes)
+        {
+            if (pendingDeletes.TryRemove(kv.Key, out var tcs))
+                tcs.TrySetResult(false);
+        }
     }
 
     public Task PublishProfileAsync(NameplateProfile profile)
@@ -143,11 +207,13 @@ public class SyncClient : IDisposable
                 await ReceiveLoopAsync(ws, token);
                 OnlineCount = 0;
                 ProfileCount = 0;
+                FailAllPendingDeletes();
             }
             catch (Exception ex) when (!token.IsCancellationRequested)
             {
                 OnlineCount = 0;
                 ProfileCount = 0;
+                FailAllPendingDeletes();
                 StatusText = $"重连中 ({ex.Message})";
                 log.Warning($"NameplateSync 连接断开: {ex.Message}");
             }
@@ -210,6 +276,31 @@ public class SyncClient : IDisposable
             var type = typeProp.GetString();
             if (type == "stats")
             {
+                return;
+            }
+
+            if (type == "deleted")
+            {
+                string? deletedKey = null;
+                if (root.TryGetProperty("playerKey", out var pkProp))
+                    deletedKey = pkProp.GetString()?.Trim();
+                else if (root.TryGetProperty("PlayerKey", out var pkProp2))
+                    deletedKey = pkProp2.GetString()?.Trim();
+
+                if (!string.IsNullOrEmpty(deletedKey))
+                {
+                    cache.TryRemove(deletedKey, out _);
+                    pendingQueryTime.TryRemove(deletedKey, out _);
+                    if (pendingDeletes.TryRemove(deletedKey, out var tcs))
+                        tcs.TrySetResult(true);
+                }
+                return;
+            }
+
+            if (type == "error")
+            {
+                var errMsg = root.TryGetProperty("message", out var msgProp) ? msgProp.GetString() : "unknown error";
+                log.Warning($"同步服务器返回错误: {errMsg}");
                 return;
             }
 

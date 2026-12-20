@@ -15,6 +15,7 @@ function mockStore(initial = {}) {
     map,
     async get(k) { return map.get(k) ?? null; },
     async put(k, v) { map.set(k, v); },
+    async delete(k) { return map.delete(k); },
     async list({ prefix = '' } = {}) {
       const out = new Map();
       for (const [k, v] of map) if (k.startsWith(prefix)) out.set(k, v);
@@ -142,6 +143,47 @@ await test('旧 profiles.json 能整包导入', async () => {
   assert.equal(n, 2);
   assert.ok(store.map.has(PROFILE_PREFIX + 'A@B'));
   assert.ok(store.map.has(PROFILE_PREFIX + 'C@D'));
+});
+
+await test('delete 只删 profile: 前缀并回 deleted，不广播也不动其他前缀', async () => {
+  const store = mockStore({
+    [PROFILE_PREFIX + 'Victim@World']: JSON.stringify({ PlayerKey: 'Victim@World' }),
+    'meta:keep': '1',
+  });
+  const out = recorder();
+  const broadcast = recorder();
+
+  const r = await handleClientMessage(
+    JSON.stringify({ type: 'delete', playerKey: '  Victim@World  ' }),
+    store, out.push, broadcast.push,
+  );
+
+  assert.equal(r.ok, 'delete');
+  assert.equal(r.key, 'Victim@World');
+  assert.equal(store.map.has(PROFILE_PREFIX + 'Victim@World'), false);
+  assert.equal(store.map.get('meta:keep'), '1', '非 profile: 前缀不能被删');
+  assert.equal(out.sent.length, 1);
+  assert.deepEqual(out.sent[0], { type: 'deleted', playerKey: 'Victim@World' });
+  assert.equal(broadcast.sent.length, 0, 'delete 不广播');
+});
+
+await test('delete 缺 playerKey 或超长会被拒绝并返回 error', async () => {
+  const store = mockStore();
+  const out = recorder();
+
+  const r1 = await handleClientMessage(
+    JSON.stringify({ type: 'delete', playerKey: '   ' }),
+    store, out.push, () => {},
+  );
+  assert.equal(r1.error, 'missing playerKey');
+  assert.equal(out.sent[0].type, 'error');
+
+  const r2 = await handleClientMessage(
+    JSON.stringify({ type: 'delete', playerKey: 'x'.repeat(129) }),
+    store, out.push, () => {},
+  );
+  assert.equal(r2.error, 'playerKey too large');
+  assert.equal(out.sent[1].type, 'error');
 });
 
 console.log(`\n${passed} passed`);

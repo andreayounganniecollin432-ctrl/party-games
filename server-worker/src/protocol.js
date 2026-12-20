@@ -1,9 +1,10 @@
 // 协议层：纯逻辑，不依赖 Workers 运行时，方便本地单测。
 // 完全兼容现有 Plugin/Services/SyncClient.cs 的消息格式：
-//   客户端 -> 服务器：{ type: "upsert", profile } / { type: "query", keys: [...] } / { type: "stats" }
-//   服务器 -> 客户端：{ type: "profile_update", profile, online } / { type: "profiles", items: [...] } / { type: "stats", online, profiles }
+//   客户端 -> 服务器：{ type: "upsert", profile } / { type: "query", keys: [...] } / { type: "stats" } / { type: "delete", playerKey }
+//   服务器 -> 客户端：{ type: "profile_update", profile, online } / { type: "profiles", items: [...] } / { type: "stats", online, profiles } / { type: "deleted", playerKey }
 
 export const PROFILE_PREFIX = 'profile:';
+export const MAX_PLAYER_KEY_LENGTH = 128;
 
 // DO storage 单值上限 128KB（KV 风格）；Base64 贴纸最大 64KB，
 // 加 JSON 包装后接近 90KB，留一点余量。
@@ -89,6 +90,22 @@ export async function handleClientMessage(raw, store, reply, broadcast, getOnlin
       }
       reply({ type: 'stats', online, profiles });
       return { ok: 'stats', online, profiles };
+    }
+
+    case 'delete': {
+      const key = normalizeKey(msg);
+      if (!key) {
+        reply({ type: 'error', message: 'missing playerKey' });
+        return { error: 'missing playerKey' };
+      }
+      if (key.length > MAX_PLAYER_KEY_LENGTH) {
+        reply({ type: 'error', message: 'playerKey too large' });
+        return { error: 'playerKey too large' };
+      }
+      // 安全边界：严格只允许删除 PROFILE_PREFIX ('profile:') 下的键，禁止触碰存储中其他前缀
+      await store.delete(PROFILE_PREFIX + key);
+      reply({ type: 'deleted', playerKey: key });
+      return { ok: 'delete', key };
     }
 
     default:
