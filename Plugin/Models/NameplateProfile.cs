@@ -195,6 +195,11 @@ public class NameplateProfile
     public int PlateStyle { get; set; } = 0;
 
     /// <summary>
+    /// 矢量绘制模式下的样式 ID（capsule / cat-ear / heart / star / cloud / bubble / bow / paw / petal / diamond）
+    /// </summary>
+    public string PlateVectorStyleId { get; set; } = "capsule";
+
+    /// <summary>
     /// 自定义铭牌底板不透明度（0.2 ~ 1.0）
     /// </summary>
     public float PlateOpacity { get; set; } = 1.0f;

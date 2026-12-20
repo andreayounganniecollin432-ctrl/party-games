@@ -254,6 +254,7 @@ public class ConfigWindow : Window
             p.OverlayOffsetX, p.OverlayHalfWidth, p.StickerOffsetX, p.StickerOffsetY,
             p.CustomStickerBase64?.Length ?? 0,
             p.PlateEnabled, p.PlateThemeId ?? string.Empty, p.PlateStyle,
+            p.PlateVectorStyleId ?? string.Empty,
             p.PlateOpacity, p.PlateScale, p.PlateOffsetX, p.PlateOffsetY,
             p.PlateGlowHex ?? string.Empty, p.PlateStartHex ?? string.Empty, p.PlateEndHex ?? string.Empty,
             p.PlateCornerRadius, p.PlateOutlineWidth, p.PlateOutlineGap, p.PlateInnerOutlineWidth,
@@ -336,6 +337,8 @@ public class ConfigWindow : Window
         if (plateStyle == 2)
         {
             ImGui.TextDisabled("矢量模式全程由几何图元实时绘制，任意缩放不模糊、无位图锯齿。");
+            DrawVectorStyleGrid(p);
+            ImGui.Spacing();
 
             var cornerRadius = p.PlateCornerRadius;
             if (ImGui.SliderFloat("圆角半径", ref cornerRadius, 0f, 1f, "%.2f"))
@@ -368,19 +371,25 @@ public class ConfigWindow : Window
             if (ImGui.ColorEdit3("内描边色", ref innerCol))
                 p.PlateInnerOutlineHex = ColorHelper.Vector3ToHex(innerCol);
 
-            var showPaws = p.PlateShowPaws;
-            if (ImGui.Checkbox("显示猫爪", ref showPaws))
-                p.PlateShowPaws = showPaws;
+            string currentVecStyle = CustomPlateRenderer.NormalizeVectorStyleId(p.PlateVectorStyleId);
+            if (currentVecStyle == "capsule")
+            {
+                var showPaws = p.PlateShowPaws;
+                if (ImGui.Checkbox("附加猫爪装饰", ref showPaws))
+                    p.PlateShowPaws = showPaws;
+            }
 
-            if (p.PlateShowPaws)
+            bool hasDecorControls = currentVecStyle is not ("cloud" or "petal")
+                && (currentVecStyle != "capsule" || p.PlateShowPaws);
+            if (hasDecorControls)
             {
                 var pawScale = p.PlatePawScale;
-                if (ImGui.SliderFloat("猫爪大小", ref pawScale, 0.5f, 2.0f, "%.2fx"))
+                if (ImGui.SliderFloat("装饰大小", ref pawScale, 0.5f, 2.0f, "%.2fx"))
                     p.PlatePawScale = pawScale;
 
                 var pawCol = ColorHelper.HexToVector3(
                     string.IsNullOrWhiteSpace(p.PlatePawHex) ? "#FF8FB8" : p.PlatePawHex);
-                if (ImGui.ColorEdit3("猫爪颜色", ref pawCol))
+                if (ImGui.ColorEdit3("装饰颜色", ref pawCol))
                     p.PlatePawHex = ColorHelper.Vector3ToHex(pawCol);
             }
         }
@@ -578,6 +587,74 @@ public class ConfigWindow : Window
         }
 
         ImGui.PopID();
+    }
+
+    private void DrawVectorStyleGrid(NameplateProfile p)
+    {
+        var styles = CustomPlateRenderer.VectorStyles;
+        string selectedId = CustomPlateRenderer.NormalizeVectorStyleId(p.PlateVectorStyleId);
+
+        const int cols = 5;
+        const float gap = 6f;
+        float availW = MathF.Max(360f, ImGui.GetContentRegionAvail().X);
+        float cardW = MathF.Floor((availW - gap * (cols - 1)) / cols);
+        float textH = ImGui.GetTextLineHeight();
+        float cardH = 38f + textH + 8f;
+
+        var dl = ImGui.GetWindowDrawList();
+
+        for (int i = 0; i < styles.Length; i++)
+        {
+            if (i % cols != 0)
+                ImGui.SameLine(0f, gap);
+
+            var style = styles[i];
+            bool selected = string.Equals(selectedId, style.Id, StringComparison.OrdinalIgnoreCase);
+
+            var pos = ImGui.GetCursorScreenPos();
+            var size = new Vector2(cardW, cardH);
+
+            ImGui.PushID($"vecstyle_{style.Id}");
+            bool clicked = ImGui.InvisibleButton("##vcard", size);
+            bool hovered = ImGui.IsItemHovered();
+            ImGui.PopID();
+
+            if (clicked)
+            {
+                p.PlateVectorStyleId = style.Id;
+                plugin.RequestNameplateRedraw();
+            }
+
+            uint bgCol = selected
+                ? 0x664A2C5Cu
+                : (hovered ? 0x4D363848u : 0x381E2028u);
+            uint borderCol = selected
+                ? 0xFFFFB0E8u
+                : (hovered ? 0x99CCCCCCu : 0x44FFFFFFu);
+            float borderThick = selected ? 2.0f : 1.0f;
+
+            var max = pos + size;
+            dl.AddRectFilled(pos, max, bgCol, 5f);
+            dl.AddRect(pos, max, borderCol, 5f, 0, borderThick);
+
+            // 上半区留出猫耳/蝴蝶结/云朵外突余量，居中绘制真实矢量缩略图（约 72×22~26 px）
+            float thumbW = MathF.Min(72f, MathF.Max(36f, cardW - 14f));
+            float thumbH = 22f;
+            float thumbX = pos.X + (cardW - thumbW) * 0.5f;
+            float thumbY = pos.Y + 11f;
+            CustomPlateRenderer.DrawVectorStyleThumbnail(
+                dl,
+                new Vector2(thumbX, thumbY),
+                new Vector2(thumbX + thumbW, thumbY + thumbH),
+                style.Id);
+
+            // 底部居中样式标签
+            var labelSize = ImGui.CalcTextSize(style.Label);
+            float labelX = pos.X + MathF.Max(2f, (cardW - labelSize.X) * 0.5f);
+            float labelY = max.Y - textH - 4f;
+            uint labelCol = selected ? 0xFFFFFFFFu : 0xDCE8ECF5u;
+            dl.AddText(new Vector2(labelX, labelY), labelCol, style.Label);
+        }
     }
 
     private void TryImportCustomPng()

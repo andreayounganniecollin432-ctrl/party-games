@@ -28,7 +28,44 @@ public static class CustomPlateRenderer
         float LeftSlicePx,
         float RightSlicePx);
 
+    public sealed record VectorStyleInfo(
+        string Id,
+        string Label);
+
     public const string DefaultThemeId = "cat-white";
+    public const string DefaultVectorStyleId = "capsule";
+
+    /// <summary>
+    /// 10 款纯矢量铭牌样式表（与 ConfigWindow 缩略图网格共用）。
+    /// </summary>
+    public static readonly VectorStyleInfo[] VectorStyles =
+    [
+        new("capsule", "圆润胶囊"),
+        new("cat-ear", "猫耳胶囊"),
+        new("heart", "双心胶囊"),
+        new("star", "星光胶囊"),
+        new("cloud", "软萌云朵"),
+        new("bubble", "泡泡点缀"),
+        new("bow", "蝴蝶结"),
+        new("paw", "猫爪胶囊"),
+        new("petal", "花瓣蕾丝"),
+        new("diamond", "切角菱框"),
+    ];
+
+    /// <summary>校验并规范化矢量样式 ID，未知值回退到 "capsule"。</summary>
+    public static string NormalizeVectorStyleId(string? styleId)
+    {
+        if (!string.IsNullOrWhiteSpace(styleId))
+        {
+            var trimmed = styleId.Trim();
+            for (int i = 0; i < VectorStyles.Length; i++)
+            {
+                if (string.Equals(VectorStyles[i].Id, trimmed, StringComparison.OrdinalIgnoreCase))
+                    return VectorStyles[i].Id;
+            }
+        }
+        return DefaultVectorStyleId;
+    }
 
     /// <summary>
     /// 内置自定义铭牌主题表（左/右固定区像素基于各贴图原始尺寸）。
@@ -514,8 +551,45 @@ public static class CustomPlateRenderer
     }
 
     /// <summary>
-    /// 纯矢量铭牌绘制（PlateStyle = 2）：圆角胶囊主体 + 外描边 + 内描边 + 左右矢量猫爪。
-    /// 全程仅使用 ImGui 矢量图元（AddRectFilled / AddRect / AddCircleFilled），任意缩放均清晰无位图糊边。
+    /// 供 ConfigWindow 5×2 图形预览选择器调用的矢量缩略图绘制入口。
+    /// 直接复用与游戏内铭牌完全一致的 DrawVectorPlateCore 几何函数，白底粉边呈现清晰缩略图。
+    /// </summary>
+    public static void DrawVectorStyleThumbnail(
+        ImDrawListPtr dl,
+        Vector2 pMin,
+        Vector2 pMax,
+        string styleId)
+    {
+        if (dl.IsNull)
+            return;
+
+        float w = pMax.X - pMin.X;
+        float h = pMax.Y - pMin.Y;
+        if (!float.IsFinite(w) || !float.IsFinite(h) || w <= 4f || h <= 4f)
+            return;
+
+        float thumbScale = Math.Clamp(h / 30f, 0.45f, 1.0f);
+        DrawVectorPlateCore(
+            dl,
+            pMin,
+            pMax,
+            NormalizeVectorStyleId(styleId),
+            cornerRatio: 1.0f,
+            outerWidth: MathF.Max(1.2f, 2.0f * thumbScale),
+            gap: MathF.Max(1.0f, 1.8f * thumbScale),
+            innerWidth: MathF.Max(0.8f, 1.0f * thumbScale),
+            fillCol: ToImColor(Vector3.One, 1.0f),
+            outerCol: ToImColor(ColorHelper.HexToVector3("#FFB6D5"), 1.0f),
+            innerCol: ToImColor(ColorHelper.HexToVector3("#FF7FA8"), 1.0f),
+            accentCol: ToImColor(ColorHelper.HexToVector3("#FF8FB8"), 1.0f),
+            showPawsOnCapsule: false,
+            decorScale: 1.0f);
+    }
+
+    /// <summary>
+    /// 纯矢量铭牌绘制（PlateStyle = 2）：按 PlateVectorStyleId 分派 10 种简约可爱纯几何样式。
+    /// 全程仅使用 ImGui 矢量图元（AddRectFilled / AddRect / AddCircleFilled / AddTriangleFilled / AddConvexPolyFilled / AddPolyline），
+    /// 任意缩放均清晰无位图糊边。
     /// </summary>
     private static void DrawVectorPlate(
         ImDrawListPtr dl,
@@ -534,7 +608,6 @@ public static class CustomPlateRenderer
         float cornerRatio = float.IsFinite(profile.PlateCornerRadius)
             ? Math.Clamp(profile.PlateCornerRadius, 0f, 1f)
             : 1.0f;
-        float radius = MathF.Min(w, h) * 0.5f * cornerRatio;
 
         float outerWidth = float.IsFinite(profile.PlateOutlineWidth)
             ? Math.Clamp(profile.PlateOutlineWidth, 1f, 6f) * scale
@@ -549,19 +622,154 @@ public static class CustomPlateRenderer
         var fillHex = string.IsNullOrWhiteSpace(profile.PlateFillHex) ? "#FFFFFF" : profile.PlateFillHex;
         var outerHex = string.IsNullOrWhiteSpace(profile.PlateOutlineHex) ? "#FFB6D5" : profile.PlateOutlineHex;
         var innerHex = string.IsNullOrWhiteSpace(profile.PlateInnerOutlineHex) ? "#FF7FA8" : profile.PlateInnerOutlineHex;
+        var accentHex = string.IsNullOrWhiteSpace(profile.PlatePawHex) ? "#FF8FB8" : profile.PlatePawHex;
 
         uint fillCol = ToImColor(ColorHelper.HexToVector3(fillHex), opacity);
         uint outerCol = ToImColor(ColorHelper.HexToVector3(outerHex), opacity);
         uint innerCol = ToImColor(ColorHelper.HexToVector3(innerHex), opacity);
+        uint accentCol = ToImColor(ColorHelper.HexToVector3(accentHex), opacity);
 
-        // 1. 主体圆角矩形填充（ImGui rounding 会自动夹紧到 min(w,h)/2，且自带 AA）
+        float decorScale = float.IsFinite(profile.PlatePawScale)
+            ? Math.Clamp(profile.PlatePawScale, 0.5f, 2.0f)
+            : 1.0f;
+
+        string styleId = NormalizeVectorStyleId(profile.PlateVectorStyleId);
+        DrawVectorPlateCore(
+            dl,
+            pMin,
+            pMax,
+            styleId,
+            cornerRatio,
+            outerWidth,
+            gap,
+            innerWidth,
+            fillCol,
+            outerCol,
+            innerCol,
+            accentCol,
+            profile.PlateShowPaws,
+            decorScale);
+    }
+
+    private static void DrawVectorPlateCore(
+        ImDrawListPtr dl,
+        Vector2 pMin,
+        Vector2 pMax,
+        string styleId,
+        float cornerRatio,
+        float outerWidth,
+        float gap,
+        float innerWidth,
+        uint fillCol,
+        uint outerCol,
+        uint innerCol,
+        uint accentCol,
+        bool showPawsOnCapsule,
+        float decorScale)
+    {
+        float w = pMax.X - pMin.X;
+        float h = pMax.Y - pMin.Y;
+        if (!float.IsFinite(w) || !float.IsFinite(h) || w <= 2f || h <= 2f)
+            return;
+
+        float radius = MathF.Min(w, h) * 0.5f * Math.Clamp(cornerRatio, 0f, 1f);
+        float innerInset = outerWidth * 0.5f + gap + innerWidth * 0.5f;
+        float midY = (pMin.Y + pMax.Y) * 0.5f;
+        float midX = (pMin.X + pMax.X) * 0.5f;
+
+        switch (styleId)
+        {
+            case "diamond":
+                DrawOctagonDiamondPlate(dl, pMin, pMax, cornerRatio, outerWidth, innerInset, innerWidth, fillCol, outerCol, innerCol, accentCol, decorScale);
+                return;
+
+            case "cloud":
+                DrawScallopedEdgePlate(dl, pMin, pMax, radius, outerWidth, innerInset, innerWidth, fillCol, outerCol, innerCol, isCloud: true);
+                return;
+
+            case "petal":
+                DrawScallopedEdgePlate(dl, pMin, pMax, radius, outerWidth, innerInset, innerWidth, fillCol, outerCol, innerCol, isCloud: false);
+                return;
+        }
+
+        // 先画顶部外突装饰（cat-ear / bow）的底层外框，再画胶囊主体，层次自然无接缝
+        if (styleId == "cat-ear")
+            DrawCatEars(dl, pMin, pMax, h, outerWidth, fillCol, outerCol, accentCol, decorScale);
+
+        // 1. 胶囊主体填充 + 外描边 + 内描边
+        DrawCapsuleBase(dl, pMin, pMax, radius, outerWidth, innerInset, innerWidth, fillCol, outerCol, innerCol);
+
+        // 2. 样式专属前景装饰（均按高度 h 等比缩放，位置受 w 夹紧避免窄名塌缩或跑出底板）
+        float decorSize = h * 0.24f * decorScale;
+        float endCapOffset = MathF.Min(w * 0.22f, MathF.Max(h * 0.50f, innerInset + decorSize * 1.15f));
+        float leftX = pMin.X + endCapOffset;
+        float rightX = pMax.X - endCapOffset;
+        bool hasRoomForSideDecor = rightX - leftX > decorSize * 2.2f;
+
+        switch (styleId)
+        {
+            case "heart":
+                if (hasRoomForSideDecor)
+                {
+                    DrawHeart(dl, new Vector2(leftX, midY), decorSize * 0.95f, accentCol);
+                    DrawHeart(dl, new Vector2(rightX, midY), decorSize * 0.95f, accentCol);
+                }
+                break;
+
+            case "star":
+                if (hasRoomForSideDecor)
+                {
+                    DrawStar(dl, new Vector2(leftX, midY), decorSize * 1.05f, accentCol);
+                    DrawStar(dl, new Vector2(rightX, midY), decorSize * 1.05f, accentCol);
+                }
+                break;
+
+            case "bubble":
+                if (hasRoomForSideDecor)
+                {
+                    DrawBubbleCluster(dl, new Vector2(leftX, midY), decorSize, accentCol, fillCol, flipX: false);
+                    DrawBubbleCluster(dl, new Vector2(rightX, midY), decorSize, accentCol, fillCol, flipX: true);
+                }
+                break;
+
+            case "bow":
+                DrawBow(dl, new Vector2(midX, pMin.Y + outerWidth * 0.2f), h * 0.26f * decorScale, accentCol, outerCol, fillCol);
+                break;
+
+            case "paw":
+                if (hasRoomForSideDecor)
+                {
+                    DrawPaw(dl, new Vector2(leftX, midY + decorSize * 0.12f), decorSize, accentCol, -0.18f);
+                    DrawPaw(dl, new Vector2(rightX, midY + decorSize * 0.12f), decorSize, accentCol, 0.18f);
+                }
+                break;
+
+            case "capsule":
+            default:
+                if (showPawsOnCapsule && hasRoomForSideDecor)
+                {
+                    DrawPaw(dl, new Vector2(leftX, midY + decorSize * 0.12f), decorSize, accentCol, -0.18f);
+                    DrawPaw(dl, new Vector2(rightX, midY + decorSize * 0.12f), decorSize, accentCol, 0.18f);
+                }
+                break;
+        }
+    }
+
+    private static void DrawCapsuleBase(
+        ImDrawListPtr dl,
+        Vector2 pMin,
+        Vector2 pMax,
+        float radius,
+        float outerWidth,
+        float innerInset,
+        float innerWidth,
+        uint fillCol,
+        uint outerCol,
+        uint innerCol)
+    {
         dl.AddRectFilled(pMin, pMax, fillCol, radius, ImDrawFlags.RoundCornersAll);
-
-        // 2. 外描边（ImGui AddRect 描边以路径为中心向内外各展 thickness/2）
         dl.AddRect(pMin, pMax, outerCol, radius, ImDrawFlags.RoundCornersAll, outerWidth);
 
-        // 3. 内描边：向内缩 (outerWidth/2 + gap + innerWidth/2)，保证内/外描边净间距精确等于 gap
-        float innerInset = outerWidth * 0.5f + gap + innerWidth * 0.5f;
         if (innerWidth > 0.05f)
         {
             var innerMin = pMin + new Vector2(innerInset, innerInset);
@@ -572,28 +780,325 @@ public static class CustomPlateRenderer
                 dl.AddRect(innerMin, innerMax, innerCol, innerRadius, ImDrawFlags.RoundCornersAll, innerWidth);
             }
         }
+    }
 
-        // 4. 左右猫爪装饰（位于两端圆角安全区内，纯 AddCircleFilled 组合，不使用不存在的 AddEllipseFilled）
-        if (profile.PlateShowPaws)
+    /// <summary>
+    /// 样式 2（cat-ear）：顶部左右两只对称猫耳（外轮廓凸三角 + 填充三角 + 内部粉色小耳窝）。
+    /// </summary>
+    private static void DrawCatEars(
+        ImDrawListPtr dl,
+        Vector2 pMin,
+        Vector2 pMax,
+        float h,
+        float outerWidth,
+        uint fillCol,
+        uint outerCol,
+        uint accentCol,
+        float decorScale)
+    {
+        float w = pMax.X - pMin.X;
+        float earW = MathF.Min(w * 0.22f, h * 0.36f * Math.Clamp(decorScale, 0.7f, 1.35f));
+        float earH = h * 0.32f * Math.Clamp(decorScale, 0.7f, 1.35f);
+        if (earW < 3f || earH < 2.5f)
+            return;
+
+        float midX = (pMin.X + pMax.X) * 0.5f;
+        float baseY = pMin.Y + MathF.Min(h * 0.16f, outerWidth + 2f);
+        float maxOffsetFromEdge = MathF.Max(earW * 0.75f, h * 0.42f);
+        float leftCenterX = MathF.Min(midX - earW * 0.65f, pMin.X + maxOffsetFromEdge);
+        float rightCenterX = MathF.Max(midX + earW * 0.65f, pMax.X - maxOffsetFromEdge);
+
+        DrawSingleCatEar(dl, leftCenterX, baseY, earW, earH, -0.14f, outerWidth, fillCol, outerCol, accentCol);
+        DrawSingleCatEar(dl, rightCenterX, baseY, earW, earH, 0.14f, outerWidth, fillCol, outerCol, accentCol);
+    }
+
+    private static void DrawSingleCatEar(
+        ImDrawListPtr dl,
+        float cx,
+        float baseY,
+        float earW,
+        float earH,
+        float lean,
+        float outerWidth,
+        uint fillCol,
+        uint outerCol,
+        uint accentCol)
+    {
+        var pLeft = new Vector2(cx - earW * 0.5f, baseY);
+        var pRight = new Vector2(cx + earW * 0.5f, baseY);
+        var pTip = new Vector2(cx + earW * lean, baseY - earH);
+
+        dl.AddTriangleFilled(pLeft, pTip, pRight, fillCol);
+        dl.AddTriangle(pLeft, pTip, pRight, outerCol, MathF.Max(1f, outerWidth));
+
+        // 内部粉嫩耳窝（向中心收缩）
+        float inset = MathF.Max(1.2f, outerWidth * 0.85f);
+        if (earW > inset * 3f && earH > inset * 2.4f)
         {
-            float pawScale = float.IsFinite(profile.PlatePawScale)
-                ? Math.Clamp(profile.PlatePawScale, 0.5f, 2.0f)
-                : 1.0f;
-            float pawSize = h * 0.24f * pawScale;
-            var pawHex = string.IsNullOrWhiteSpace(profile.PlatePawHex) ? "#FF8FB8" : profile.PlatePawHex;
-            uint pawCol = ToImColor(ColorHelper.HexToVector3(pawHex), opacity);
+            var iLeft = new Vector2(cx - earW * 0.28f, baseY - inset * 0.25f);
+            var iRight = new Vector2(cx + earW * 0.28f, baseY - inset * 0.25f);
+            var iTip = new Vector2(cx + earW * lean, baseY - earH * 0.66f);
+            dl.AddTriangleFilled(iLeft, iTip, iRight, accentCol);
+        }
+    }
 
-            // 放置在左右端盖中心（受总宽度限制避免挤压中间名字）
-            float endCapOffset = MathF.Min(w * 0.22f, MathF.Max(h * 0.52f, innerInset + pawSize * 1.15f));
-            var leftCenter = new Vector2(pMin.X + endCapOffset, g.YMid + pawSize * 0.12f);
-            var rightCenter = new Vector2(pMax.X - endCapOffset, g.YMid + pawSize * 0.12f);
+    /// <summary>
+    /// 样式 3（heart）：纯凸图元拼接爱心（2 个上部重叠圆 + 1 个下部倒三角，避免凹多边形问题）。
+    /// </summary>
+    private static void DrawHeart(ImDrawListPtr dl, Vector2 center, float size, uint col)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(size) || size < 1.5f)
+            return;
 
-            if (rightCenter.X - leftCenter.X > pawSize * 2.2f)
+        float r = size * 0.42f;
+        var leftLobe = new Vector2(center.X - r * 0.72f, center.Y - r * 0.25f);
+        var rightLobe = new Vector2(center.X + r * 0.72f, center.Y - r * 0.25f);
+        var bottomTip = new Vector2(center.X, center.Y + size * 0.78f);
+
+        dl.AddCircleFilled(leftLobe, r, col, 14);
+        dl.AddCircleFilled(rightLobe, r, col, 14);
+        dl.AddTriangleFilled(
+            new Vector2(leftLobe.X - r * 0.88f, leftLobe.Y + r * 0.30f),
+            new Vector2(rightLobe.X + r * 0.88f, rightLobe.Y + r * 0.30f),
+            bottomTip,
+            col);
+    }
+
+    /// <summary>
+    /// 样式 4（star）：五角星三角剖分（5 个外尖凸三角 + 1 个中心凸五边形，绝不向 AddConvexPolyFilled 传凹多边形）。
+    /// </summary>
+    private static void DrawStar(ImDrawListPtr dl, Vector2 center, float size, uint col)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(size) || size < 1.5f)
+            return;
+
+        float rOuter = size * 0.92f;
+        float rInner = size * 0.40f;
+        Span<Vector2> innerPts = stackalloc Vector2[5];
+        Span<Vector2> outerPts = stackalloc Vector2[5];
+
+        for (int i = 0; i < 5; i++)
+        {
+            float aOuter = -MathF.PI * 0.5f + i * (MathF.PI * 2f / 5f);
+            float aInner = aOuter + MathF.PI / 5f;
+            outerPts[i] = new Vector2(center.X + MathF.Cos(aOuter) * rOuter, center.Y + MathF.Sin(aOuter) * rOuter);
+            innerPts[i] = new Vector2(center.X + MathF.Cos(aInner) * rInner, center.Y + MathF.Sin(aInner) * rInner);
+        }
+
+        dl.AddConvexPolyFilled(ref innerPts[0], 5, col);
+        for (int i = 0; i < 5; i++)
+        {
+            var prevInner = innerPts[(i + 4) % 5];
+            dl.AddTriangleFilled(prevInner, outerPts[i], innerPts[i], col);
+        }
+    }
+
+    /// <summary>
+    /// 样式 5（cloud）与样式 9（petal）：上下边缘圆润波浪/花瓣蕾丝。
+    /// 先画外描边圆簇，再叠加内缩填充圆簇与主体填充，形成干净连续的云朵或花瓣外廓。
+    /// </summary>
+    private static void DrawScallopedEdgePlate(
+        ImDrawListPtr dl,
+        Vector2 pMin,
+        Vector2 pMax,
+        float radius,
+        float outerWidth,
+        float innerInset,
+        float innerWidth,
+        uint fillCol,
+        uint outerCol,
+        uint innerCol,
+        bool isCloud)
+    {
+        float w = pMax.X - pMin.X;
+        float h = pMax.Y - pMin.Y;
+        float bumpR = isCloud ? h * 0.24f : h * 0.14f;
+        float margin = MathF.Min(w * 0.35f, MathF.Max(radius * 0.65f, bumpR));
+        float spanW = MathF.Max(0f, w - margin * 2f);
+        float stepTarget = isCloud ? bumpR * 1.45f : bumpR * 1.65f;
+        int count = stepTarget > 0.5f
+            ? Math.Clamp((int)MathF.Floor(spanW / stepTarget) + 1, 2, isCloud ? 10 : 16)
+            : 2;
+
+        float topY = pMin.Y + (isCloud ? bumpR * 0.15f : 0f);
+        float botY = pMax.Y - (isCloud ? bumpR * 0.15f : 0f);
+        float outerR = bumpR + outerWidth * 0.5f;
+        float innerR = MathF.Max(1f, bumpR - outerWidth * 0.5f);
+
+        // 1. 外轮廓层：外描边矩形 + 上下边缘描边圆瓣
+        dl.AddRect(pMin, pMax, outerCol, radius, ImDrawFlags.RoundCornersAll, outerWidth);
+        for (int i = 0; i < count; i++)
+        {
+            float t = count <= 1 ? 0.5f : i / (float)(count - 1);
+            float cx = pMin.X + margin + spanW * t;
+            dl.AddCircleFilled(new Vector2(cx, topY), outerR, outerCol, 14);
+            dl.AddCircleFilled(new Vector2(cx, botY), outerR, outerCol, 14);
+        }
+
+        // 2. 填充层：主体圆角矩形 + 上下边缘内缩填充圆瓣（盖掉圆瓣内部接缝）
+        dl.AddRectFilled(pMin, pMax, fillCol, radius, ImDrawFlags.RoundCornersAll);
+        for (int i = 0; i < count; i++)
+        {
+            float t = count <= 1 ? 0.5f : i / (float)(count - 1);
+            float cx = pMin.X + margin + spanW * t;
+            dl.AddCircleFilled(new Vector2(cx, topY), innerR, fillCol, 14);
+            dl.AddCircleFilled(new Vector2(cx, botY), innerR, fillCol, 14);
+        }
+
+        // 3. 可选内描边
+        if (innerWidth > 0.05f)
+        {
+            var innerMin = pMin + new Vector2(innerInset, innerInset);
+            var innerMax = pMax - new Vector2(innerInset, innerInset);
+            if (innerMax.X > innerMin.X + 2f && innerMax.Y > innerMin.Y + 2f)
             {
-                DrawPaw(dl, leftCenter, pawSize, pawCol, -0.18f);
-                DrawPaw(dl, rightCenter, pawSize, pawCol, 0.18f);
+                float innerRadius = MathF.Max(0f, radius - innerInset);
+                dl.AddRect(innerMin, innerMax, innerCol, innerRadius, ImDrawFlags.RoundCornersAll, innerWidth);
             }
         }
+    }
+
+    /// <summary>
+    /// 样式 6（bubble）：左右端盖内的三颗渐进大小圆点泡泡（带微弱高光点）。
+    /// </summary>
+    private static void DrawBubbleCluster(
+        ImDrawListPtr dl,
+        Vector2 center,
+        float size,
+        uint accentCol,
+        uint highlightCol,
+        bool flipX)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(size) || size < 1.5f)
+            return;
+
+        float dir = flipX ? -1f : 1f;
+        var b1 = new Vector2(center.X - dir * size * 0.25f, center.Y + size * 0.10f);
+        var b2 = new Vector2(center.X + dir * size * 0.42f, center.Y - size * 0.34f);
+        var b3 = new Vector2(center.X + dir * size * 0.52f, center.Y + size * 0.36f);
+
+        float r1 = size * 0.46f;
+        float r2 = size * 0.28f;
+        float r3 = size * 0.18f;
+
+        dl.AddCircleFilled(b1, r1, accentCol, 14);
+        dl.AddCircleFilled(b1 + new Vector2(-r1 * 0.3f, -r1 * 0.3f), MathF.Max(0.8f, r1 * 0.26f), highlightCol, 8);
+        dl.AddCircleFilled(b2, r2, accentCol, 12);
+        dl.AddCircleFilled(b3, r3, accentCol, 10);
+    }
+
+    /// <summary>
+    /// 样式 7（bow）：顶部中央蝴蝶结（左右两个圆润扇叶 = 凸三角 + 外端圆润弧 + 中央圆结）。
+    /// </summary>
+    private static void DrawBow(
+        ImDrawListPtr dl,
+        Vector2 center,
+        float size,
+        uint accentCol,
+        uint outerCol,
+        uint fillCol)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(size) || size < 1.5f)
+            return;
+
+        float wingW = size * 1.15f;
+        float wingH = size * 0.62f;
+        float lobeR = wingH * 0.52f;
+
+        // 左扇叶（凸三角 + 末端圆弧）
+        var lTop = new Vector2(center.X - wingW, center.Y - wingH * 0.55f);
+        var lBot = new Vector2(center.X - wingW, center.Y + wingH * 0.55f);
+        dl.AddTriangleFilled(center, lTop, lBot, accentCol);
+        dl.AddCircleFilled(new Vector2(center.X - wingW * 0.92f, center.Y), lobeR, accentCol, 12);
+
+        // 右扇叶（凸三角 + 末端圆弧）
+        var rTop = new Vector2(center.X + wingW, center.Y - wingH * 0.55f);
+        var rBot = new Vector2(center.X + wingW, center.Y + wingH * 0.55f);
+        dl.AddTriangleFilled(center, rTop, rBot, accentCol);
+        dl.AddCircleFilled(new Vector2(center.X + wingW * 0.92f, center.Y), lobeR, accentCol, 12);
+
+        // 中央结扣
+        float knotR = size * 0.34f;
+        dl.AddCircleFilled(center, knotR + 0.8f, outerCol, 12);
+        dl.AddCircleFilled(center, knotR, fillCol, 12);
+        dl.AddCircleFilled(center, knotR * 0.55f, accentCol, 10);
+    }
+
+    /// <summary>
+    /// 样式 10（diamond）：八角形切角铭牌（凸八边形主体 + 外描边 + 内缩切角描边 + 左右小菱形点缀）。
+    /// </summary>
+    private static void DrawOctagonDiamondPlate(
+        ImDrawListPtr dl,
+        Vector2 pMin,
+        Vector2 pMax,
+        float cornerRatio,
+        float outerWidth,
+        float innerInset,
+        float innerWidth,
+        uint fillCol,
+        uint outerCol,
+        uint innerCol,
+        uint accentCol,
+        float decorScale)
+    {
+        float w = pMax.X - pMin.X;
+        float h = pMax.Y - pMin.Y;
+        float chamfer = MathF.Max(2f, MathF.Min(w, h) * 0.32f * Math.Clamp(cornerRatio, 0.25f, 1f));
+
+        Span<Vector2> oct = stackalloc Vector2[8];
+        FillChamferedOctagon(pMin, pMax, chamfer, oct);
+
+        dl.AddConvexPolyFilled(ref oct[0], 8, fillCol);
+        dl.AddPolyline(ref oct[0], 8, outerCol, ImDrawFlags.Closed, outerWidth);
+
+        if (innerWidth > 0.05f)
+        {
+            var iMin = pMin + new Vector2(innerInset, innerInset);
+            var iMax = pMax - new Vector2(innerInset, innerInset);
+            if (iMax.X > iMin.X + 4f && iMax.Y > iMin.Y + 4f)
+            {
+                float innerChamfer = MathF.Max(1.5f, MathF.Min(iMax.X - iMin.X, iMax.Y - iMin.Y) * 0.28f * Math.Clamp(cornerRatio, 0.25f, 1f));
+                Span<Vector2> innerOct = stackalloc Vector2[8];
+                FillChamferedOctagon(iMin, iMax, innerChamfer, innerOct);
+                dl.AddPolyline(ref innerOct[0], 8, innerCol, ImDrawFlags.Closed, innerWidth);
+            }
+        }
+
+        // 左右两端小菱形点缀
+        float dSize = h * 0.18f * decorScale;
+        float offset = MathF.Min(w * 0.20f, MathF.Max(chamfer * 0.95f, innerInset + dSize * 1.3f));
+        float midY = (pMin.Y + pMax.Y) * 0.5f;
+        if ((pMax.X - offset) - (pMin.X + offset) > dSize * 3f)
+        {
+            DrawSmallDiamond(dl, new Vector2(pMin.X + offset, midY), dSize, accentCol);
+            DrawSmallDiamond(dl, new Vector2(pMax.X - offset, midY), dSize, accentCol);
+        }
+    }
+
+    private static void FillChamferedOctagon(Vector2 min, Vector2 max, float c, Span<Vector2> dst)
+    {
+        float safeC = MathF.Min(c, MathF.Min(max.X - min.X, max.Y - min.Y) * 0.45f);
+        dst[0] = new Vector2(min.X + safeC, min.Y);
+        dst[1] = new Vector2(max.X - safeC, min.Y);
+        dst[2] = new Vector2(max.X, min.Y + safeC);
+        dst[3] = new Vector2(max.X, max.Y - safeC);
+        dst[4] = new Vector2(max.X - safeC, max.Y);
+        dst[5] = new Vector2(min.X + safeC, max.Y);
+        dst[6] = new Vector2(min.X, max.Y - safeC);
+        dst[7] = new Vector2(min.X, min.Y + safeC);
+    }
+
+    private static void DrawSmallDiamond(ImDrawListPtr dl, Vector2 center, float size, uint col)
+    {
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y) || size < 1.2f)
+            return;
+
+        Span<Vector2> pts = stackalloc Vector2[4];
+        pts[0] = new Vector2(center.X, center.Y - size);
+        pts[1] = new Vector2(center.X + size * 0.78f, center.Y);
+        pts[2] = new Vector2(center.X, center.Y + size);
+        pts[3] = new Vector2(center.X - size * 0.78f, center.Y);
+        dl.AddConvexPolyFilled(ref pts[0], 4, col);
     }
 
     /// <summary>
