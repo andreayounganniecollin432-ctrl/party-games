@@ -18,6 +18,7 @@ public class ConfigWindow : Window
     private readonly StickerManager stickerManager;
     private readonly IObjectTable objectTable;
     private readonly PlateFontManager plateFontManager;
+    private readonly Func<string?> getCurrentLocalPlayerKey;
 
     private string customPngPath = string.Empty;
     private string importMessage = string.Empty;
@@ -39,7 +40,8 @@ public class ConfigWindow : Window
         SyncClient syncClient,
         StickerManager stickerManager,
         IObjectTable objectTable,
-        PlateFontManager plateFontManager)
+        PlateFontManager plateFontManager,
+        Func<string?> getCurrentLocalPlayerKey)
         : base("NameplateSync - 玩家 ID 个性化与贴纸同步###NameplateSyncConfig")
     {
         this.plugin = plugin;
@@ -48,6 +50,7 @@ public class ConfigWindow : Window
         this.stickerManager = stickerManager;
         this.objectTable = objectTable;
         this.plateFontManager = plateFontManager;
+        this.getCurrentLocalPlayerKey = getCurrentLocalPlayerKey;
 
         SizeConstraints = new WindowSizeConstraints
         {
@@ -76,9 +79,7 @@ public class ConfigWindow : Window
             syncClient.IsConnected ? new Vector4(0.4f, 0.95f, 0.5f, 1f) : new Vector4(1f, 0.65f, 0.35f, 1f),
             $"同步状态: {syncClient.StatusText}  |  {onlinePart}");
 
-        string? currentKey = objectTable.LocalPlayer != null
-            ? NameplateService.GetPlayerKey(objectTable.LocalPlayer)
-            : null;
+        string? currentKey = getCurrentLocalPlayerKey();
         bool hasBoundOwner = !string.IsNullOrWhiteSpace(p.PlayerKey);
         bool isProfileOwner = currentKey != null && NameplateService.IsProfileOwner(p, currentKey);
         bool isOtherAccount = hasBoundOwner && currentKey != null && !isProfileOwner;
@@ -836,9 +837,10 @@ public class ConfigWindow : Window
         var oldKey = config.MyProfile.PlayerKey;
         config.MyProfile = new NameplateProfile();
         config.MyProfile.Migrate();
-        if (objectTable.LocalPlayer != null)
+        var currentKey = getCurrentLocalPlayerKey();
+        if (currentKey != null)
         {
-            config.MyProfile.PlayerKey = NameplateService.GetPlayerKey(objectTable.LocalPlayer);
+            config.MyProfile.PlayerKey = currentKey;
         }
 
         lastFingerprint = BuildProfileFingerprint(config.MyProfile);
@@ -854,9 +856,7 @@ public class ConfigWindow : Window
 
     private void SaveAndSync()
     {
-        string? currentKey = objectTable.LocalPlayer != null
-            ? NameplateService.GetPlayerKey(objectTable.LocalPlayer)
-            : null;
+        string? currentKey = getCurrentLocalPlayerKey();
 
         // 仅当 PlayerKey 为空时首次绑定；已绑定其他角色时绝不覆盖，也不上传
         if (string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey) && currentKey != null)

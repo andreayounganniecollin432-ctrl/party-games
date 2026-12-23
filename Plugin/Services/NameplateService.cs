@@ -27,6 +27,7 @@ public class NameplateService : IDisposable
     private readonly Configuration config;
     private readonly PlateFontManager? plateFontManager;
     private readonly IPluginLog? log;
+    private readonly Func<string?>? getLocalPlayerKey;
 
     /// <summary>当前视野内是否存在使用动画特效的玩家名牌。</summary>
     public bool HasAnimatedProfile { get; private set; }
@@ -40,7 +41,8 @@ public class NameplateService : IDisposable
         SyncClient syncClient,
         Configuration config,
         PlateFontManager? plateFontManager = null,
-        IPluginLog? log = null)
+        IPluginLog? log = null,
+        Func<string?>? getLocalPlayerKey = null)
     {
         this.namePlateGui = namePlateGui;
         this.objectTable = objectTable;
@@ -51,8 +53,27 @@ public class NameplateService : IDisposable
         this.config = config;
         this.plateFontManager = plateFontManager;
         this.log = log;
+        this.getLocalPlayerKey = getLocalPlayerKey;
 
         this.namePlateGui.OnNamePlateUpdate += OnNamePlateUpdate;
+    }
+
+    /// <summary>
+    /// 用角色名与区服名构造规范化的 PlayerKey（名字@区服）。
+    /// 任一字段为空白或区服为 "Unknown" 时返回 null，绝不拼出 "@白银乡" 这类半截 key。
+    /// </summary>
+    public static string? BuildPlayerKey(string? name, string? worldName)
+    {
+        var trimmedName = name?.Trim();
+        var trimmedWorld = worldName?.Trim();
+        if (string.IsNullOrEmpty(trimmedName)
+            || string.IsNullOrEmpty(trimmedWorld)
+            || string.Equals(trimmedWorld, "Unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return $"{trimmedName}@{trimmedWorld}";
     }
 
     public static string GetPlayerKey(IPlayerCharacter pc)
@@ -69,24 +90,36 @@ public class NameplateService : IDisposable
 
     private NameplateProfile? ResolveProfile(IPlayerCharacter pc)
     {
-        var key = GetPlayerKey(pc);
         bool isLocal = objectTable.LocalPlayer != null && pc.EntityId == objectTable.LocalPlayer.EntityId;
 
         if (isLocal)
         {
+            var localKey = getLocalPlayerKey?.Invoke();
+            if (string.IsNullOrWhiteSpace(localKey))
+            {
+                localKey = BuildPlayerKey(
+                    pc.Name.TextValue,
+                    pc.HomeWorld.ValueNullable?.Name.ExtractText());
+            }
+
+            // 本地角色名或区服尚未填充完毕时不拿半截 "@区服" 误判或查远端
+            if (string.IsNullOrWhiteSpace(localKey))
+                return null;
+
             var mine = config.MyProfile;
-            if (IsProfileOwner(mine, key))
+            if (IsProfileOwner(mine, localKey))
                 return mine.Enabled ? mine : null;
 
             // 当前登录的不是配置所属角色：不应用本地 MyProfile，当作普通玩家查远端
             // （不受 ShowOthers 限制，避免该角色自己已同步的配置被误挡）
-            var localRemote = syncClient.GetOrRequestProfile(key);
+            var localRemote = syncClient.GetOrRequestProfile(localKey);
             return localRemote is { Enabled: true } ? localRemote : null;
         }
 
         if (!config.ShowOthers)
             return null;
 
+        var key = GetPlayerKey(pc);
         var remote = syncClient.GetOrRequestProfile(key);
         return remote is { Enabled: true } ? remote : null;
     }
