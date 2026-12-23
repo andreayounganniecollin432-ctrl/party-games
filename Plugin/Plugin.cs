@@ -43,6 +43,12 @@ public sealed class Plugin : IDalamudPlugin
     private string? lastPublishedLoginKey;
     private string? lastLoggedMismatchKey;
 
+    /// <summary>当前本地角色的稳定 ContentId（未加载时为 0）。</summary>
+    public ulong CurrentContentId => playerState.IsLoaded ? playerState.ContentId : 0;
+
+    /// <summary>当前客户端是否处于已登录状态。</summary>
+    public bool IsLoggedIn => clientState.IsLoggedIn;
+
     public Plugin(
         IDalamudPluginInterface pluginInterface,
         ICommandManager commandManager,
@@ -152,7 +158,9 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     /// <summary>
-    /// 仅在 MyProfile.PlayerKey 为空时首次绑定；若已绑定到其他角色，绝不覆盖，只打一次日志提醒。
+    /// 仅在 MyProfile.PlayerKey 为空时首次绑定（同步写入 OwnerContentId）；
+    /// 若已绑定且匹配当前角色但 OwnerContentId 为 0，则自动补录旧配置；
+    /// 若已绑定到其他角色，绝不覆盖，只打一次日志提醒。
     /// 返回 true 表示当前登录角色就是配置所属角色。
     /// </summary>
     private bool TryBindOwnerIfEmpty(string? currentKey)
@@ -163,13 +171,23 @@ public sealed class Plugin : IDalamudPlugin
         if (string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey))
         {
             config.MyProfile.PlayerKey = currentKey;
+            if (CurrentContentId != 0)
+                config.OwnerContentId = CurrentContentId;
             pluginInterface.SavePluginConfig(config);
             log.Information($"首次绑定本地配置所属角色: {currentKey}");
             return true;
         }
 
         if (NameplateService.IsProfileOwner(config.MyProfile, currentKey))
+        {
+            if (config.OwnerContentId == 0 && CurrentContentId != 0)
+            {
+                config.OwnerContentId = CurrentContentId;
+                pluginInterface.SavePluginConfig(config);
+                log.Information($"已为配置所属角色 {currentKey} 补录稳定 ContentId。");
+            }
             return true;
+        }
 
         if (!string.Equals(lastLoggedMismatchKey, currentKey, StringComparison.OrdinalIgnoreCase))
         {
@@ -179,29 +197,13 @@ public sealed class Plugin : IDalamudPlugin
         return false;
     }
 
-    private void OnLogin()
-    {
-        lastPublishedLoginKey = null;
-        lastLoggedMismatchKey = null;
-        var currentKey = GetCurrentLocalPlayerKey();
-        if (TryBindOwnerIfEmpty(currentKey) && currentKey != null)
-        {
-            lastPublishedLoginKey = currentKey;
-            _ = syncClient.PublishProfileAsync(config.MyProfile);
-        }
-    }
-
-    private void OnLogout(int type, int code)
-    {
-        lastPublishedLoginKey = null;
-        lastLoggedMismatchKey = null;
-    }
-
     /// <summary>
-    /// 补齐 OnLogin 触发瞬间 PlayerState 尚未就绪导致的延迟首次绑定与本次登录一次上传。
-    /// 命中快速路径时仅做轻量判断，不每帧重复上传。
+    /// 统一处理登录与每帧延迟加载后的角色身份同步：
+    /// 1) 同一 ContentId 改名/转服时自动更新本地 PlayerKey 绑定；
+    /// 2) 首次空配置自动绑定；
+    /// 3) 匹配当前角色且本次登录尚未上传时仅上传一次（快速路径开销极低）。
     /// </summary>
-    private void EnsureLoginIdentitySynced()
+    private void SyncOwnerIdentity()
     {
         if (!clientState.IsLoggedIn)
             return;
@@ -216,11 +218,73 @@ public sealed class Plugin : IDalamudPlugin
         if (currentKey == null)
             return;
 
+        if (NameplateService.IsProfileOwner(config.MyProfile, currentKey))
+        {
+            if (config.OwnerContentId == 0 && CurrentContentId != 0)
+            {
+                config.OwnerContentId = CurrentContentId;
+                pluginInterface.SavePluginConfig(config);
+                log.Information($"已为配置所属角色 {currentKey} 补录稳定 ContentId。");
+            }
+        }
+        else if (config.OwnerContentId != 0
+            && CurrentContentId != 0
+            && config.OwnerContentId == CurrentContentId)
+        {
+            var oldKey = config.MyProfile.PlayerKey;
+            config.MyProfile.PlayerKey = currentKey;
+            pluginInterface.SavePluginConfig(config);
+            log.Information($"检测到同一角色改名/转服：{oldKey} → {currentKey}，已自动更新配置绑定");
+            lastLoggedMismatchKey = null;
+            lastPublishedLoginKey = null;
+            namePlateGui.RequestRedraw();
+        }
+
         if (TryBindOwnerIfEmpty(currentKey) && syncClient.IsConnected)
         {
             lastPublishedLoginKey = currentKey;
             _ = syncClient.PublishProfileAsync(config.MyProfile);
         }
+    }
+
+    /// <summary>
+    /// 供旧版本配置（OwnerContentId == 0）的玩家在改名/转服后经二次确认手动迁移本地配置所属角色。
+    /// 仅更新本地绑定并按新 key 上传，不自动删除旧名字的云端记录。
+    /// </summary>
+    public bool MigrateOwnerToCurrentCharacter()
+    {
+        if (!clientState.IsLoggedIn)
+            return false;
+
+        var currentKey = GetCurrentLocalPlayerKey();
+        var contentId = CurrentContentId;
+        if (string.IsNullOrWhiteSpace(currentKey) || contentId == 0)
+            return false;
+
+        var oldKey = config.MyProfile.PlayerKey;
+        config.MyProfile.PlayerKey = currentKey;
+        config.OwnerContentId = contentId;
+        pluginInterface.SavePluginConfig(config);
+
+        lastLoggedMismatchKey = null;
+        lastPublishedLoginKey = syncClient.IsConnected ? currentKey : null;
+        log.Information($"已手动迁移配置所属角色：{oldKey} → {currentKey}（ContentId 已绑定）");
+        namePlateGui.RequestRedraw();
+        _ = syncClient.PublishProfileAsync(config.MyProfile);
+        return true;
+    }
+
+    private void OnLogin()
+    {
+        lastPublishedLoginKey = null;
+        lastLoggedMismatchKey = null;
+        SyncOwnerIdentity();
+    }
+
+    private void OnLogout(int type, int code)
+    {
+        lastPublishedLoginKey = null;
+        lastLoggedMismatchKey = null;
     }
 
     private void OnCommand(string command, string args)
@@ -235,7 +299,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnDraw()
     {
-        EnsureLoginIdentitySynced();
+        SyncOwnerIdentity();
         SyncD3DLayerState();
         EffectClock.Sample();
         windowSystem.Draw();

@@ -30,6 +30,10 @@ public class ConfigWindow : Window
     private string deleteFeedback = string.Empty;
     private bool deleteFeedbackIsError;
 
+    private bool pendingMigrateConfirm;
+    private string migrateFeedback = string.Empty;
+    private bool migrateFeedbackIsError;
+
     // 改动自动同步：拖动滑块时不要每帧都发网络，节流到 0.8 秒
     private string lastFingerprint = string.Empty;
     private DateTime lastAutoSyncUtc = DateTime.MinValue;
@@ -89,6 +93,46 @@ public class ConfigWindow : Window
             ImGui.TextColored(
                 new Vector4(1f, 0.72f, 0.30f, 1f),
                 $"⚠ 当前角色 ({currentKey}) 不是配置所属角色 ({p.PlayerKey})：本页配置不会应用到当前角色，也不会上传到云端。");
+
+            // 仅对尚未记录 ContentId 的旧版本配置提供手动改名/转服迁移入口；
+            // 已记录 ContentId 却不匹配时，说明确认为另一个不同角色，不提供迁移。
+            if (config.OwnerContentId == 0)
+            {
+                if (ImGui.SmallButton("这是我改名/转服前的旧角色，迁移配置到当前角色##MigrateOldOwner"))
+                {
+                    pendingMigrateConfirm = true;
+                    migrateFeedback = string.Empty;
+                }
+
+                if (pendingMigrateConfirm)
+                {
+                    ImGui.TextColored(
+                        new Vector4(1f, 0.72f, 0.30f, 1f),
+                        $"确认把配置从「{p.PlayerKey}」迁移到「{currentKey}」？旧名字的云端记录不会自动删除。");
+                    if (ImGui.SmallButton("确认迁移##ConfirmMigrateOwner"))
+                    {
+                        pendingMigrateConfirm = false;
+                        if (plugin.MigrateOwnerToCurrentCharacter())
+                        {
+                            lastFingerprint = BuildProfileFingerprint(config.MyProfile);
+                            lastAutoSyncUtc = DateTime.UtcNow;
+                            migrateFeedback = $"已将配置迁移至「{currentKey}」并同步上传。旧名字的云端记录仍保留，如需清理可在下方「同步服务器设置 → 清理云端记录」中删除。";
+                            migrateFeedbackIsError = false;
+                        }
+                        else
+                        {
+                            migrateFeedback = "迁移失败：当前角色信息尚未加载完成，请稍后重试。";
+                            migrateFeedbackIsError = true;
+                        }
+                    }
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton("取消##CancelMigrateOwner"))
+                    {
+                        pendingMigrateConfirm = false;
+                    }
+                }
+            }
+
             if (ImGui.SmallButton($"删除当前角色 ({currentKey}) 的云端脏记录"))
             {
                 pendingDeleteKey = currentKey;
@@ -104,11 +148,24 @@ public class ConfigWindow : Window
         }
         else if (hasBoundOwner)
         {
+            pendingMigrateConfirm = false;
             ImGui.TextDisabled($"配置所属角色: {p.PlayerKey}");
+            if (currentKey == null && plugin.IsLoggedIn)
+            {
+                ImGui.TextDisabled("正在读取当前角色信息…");
+            }
         }
         else if (currentKey != null)
         {
+            pendingMigrateConfirm = false;
             ImGui.TextDisabled($"配置尚未绑定角色（保存时将绑定到当前角色 {currentKey}）");
+        }
+
+        if (!string.IsNullOrEmpty(migrateFeedback))
+        {
+            ImGui.TextColored(
+                migrateFeedbackIsError ? new Vector4(1f, 0.50f, 0.45f, 1f) : new Vector4(0.4f, 0.95f, 0.5f, 1f),
+                migrateFeedback);
         }
 
         if (!string.IsNullOrEmpty(identityNotice))
@@ -841,8 +898,15 @@ public class ConfigWindow : Window
         if (currentKey != null)
         {
             config.MyProfile.PlayerKey = currentKey;
+            config.OwnerContentId = plugin.CurrentContentId;
+        }
+        else
+        {
+            config.OwnerContentId = 0;
         }
 
+        pendingMigrateConfirm = false;
+        migrateFeedback = string.Empty;
         lastFingerprint = BuildProfileFingerprint(config.MyProfile);
         lastAutoSyncUtc = DateTime.UtcNow;
         syncClient.ClearCache();
@@ -851,7 +915,7 @@ public class ConfigWindow : Window
 
         identityNotice = string.IsNullOrWhiteSpace(oldKey)
             ? "已清空本地配置。请重新设置后保存同步。"
-            : $"已清空本地配置并解除与「{oldKey}」的绑定。注意：服务器当前协议（upsert）不支持删除旧记录，历史脏数据需等对应角色覆盖更新或由服务端清理。";
+            : $"已清空本地配置并解除与「{oldKey}」的绑定。旧名字的云端记录不会自动删除，如需清理可在「清理云端记录」中删除。";
     }
 
     private void SaveAndSync()
@@ -862,6 +926,8 @@ public class ConfigWindow : Window
         if (string.IsNullOrWhiteSpace(config.MyProfile.PlayerKey) && currentKey != null)
         {
             config.MyProfile.PlayerKey = currentKey;
+            if (plugin.CurrentContentId != 0)
+                config.OwnerContentId = plugin.CurrentContentId;
         }
 
         bool canUpload = currentKey != null && NameplateService.IsProfileOwner(config.MyProfile, currentKey);

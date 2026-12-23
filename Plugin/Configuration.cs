@@ -57,6 +57,11 @@ public class Configuration : IPluginConfiguration
     public NameplateProfile MyProfile { get; set; } = new();
 
     /// <summary>
+    /// 本地配置所属角色的稳定 ContentId，用于改名/转服后识别同一角色，不同步到云端（旧配置缺省为 0）。
+    /// </summary>
+    public ulong OwnerContentId { get; set; } = 0;
+
+    /// <summary>
     /// [已废弃] 旧版仅本地生效的铭牌开关，已迁移至 MyProfile.PlateEnabled。
     /// </summary>
     [Obsolete("已迁移至 MyProfile.PlateEnabled，仅保留用于老配置升级迁移")]
